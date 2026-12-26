@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# Local database & runtime state
+*.db
+inventory.db
+inv_*.db
+*.db-wal
+*.db-shm
+.db_config.json
+backups/
+
+# Environment & OS
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+node_modules/
