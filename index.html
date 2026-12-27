@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta id="meta-theme-color" name="theme-color" content="#d92323" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta id="meta-apple-title" name="apple-mobile-web-app-title" content="" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link id="app-favicon" rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link id="app-apple-icon" rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <title>Brickin — Interactive Live Demo</title>
+  <link rel="stylesheet" href="./styles/base.css" />
+  <link rel="stylesheet" href="./styles/components.css" />
+  <link rel="stylesheet" href="./styles/modals.css" />
+  <link rel="stylesheet" href="./styles/responsive.css" />
+  <link rel="stylesheet" href="./styles/reports.css" />
+  <link rel="modulepreload" href="./js/main.js" />
+  <link rel="modulepreload" href="./js/api.js" />
+  <link rel="modulepreload" href="./js/state.js" />
+  <link rel="modulepreload" href="./js/utils.js" />
+  <link rel="modulepreload" href="./js/ldraw_3d.js" />
+  <link rel="modulepreload" href="./js/views/summary.js" />
+  <link rel="modulepreload" href="./js/views/inventory.js" />
+  <link rel="modulepreload" href="./js/views/tracking.js" />
+  <link rel="modulepreload" href="./js/views/reports.js" />
+  <link rel="modulepreload" href="./js/views/settings.js" />
+  <link rel="modulepreload" href="./js/views/auth.js" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" data-action="go-home" role="button" tabindex="0">
+        <div id="brand-logo-default" class="brick-logo" aria-hidden="true">
+          <span></span><span></span>
+        </div>
+        <img id="brand-logo-img" class="brand-custom-logo hidden" src="" alt="" />
+        <div>
+          <h1 id="brand-heading"></h1>
+          <p id="brand-subtitle"></p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <div id="lang-switcher" class="lang-switcher" role="group" data-i18n-aria-label="app.lang_switch_label">
+          <button type="button" class="lang-btn" data-action="set-lang" data-lang="tr" aria-pressed="false">TR</button>
+          <button type="button" class="lang-btn" data-action="set-lang" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+        <button type="button" id="btn-install-pwa" class="btn btn-primary hidden" data-i18n="actions.install_pwa"></button>
+        <select id="warehouse-switcher" class="warehouse-select hidden" data-i18n-aria-label="warehouses.switcherLabel"></select>
+        <button type="button" id="btn-user-account" class="btn btn-secondary btn-sm hidden" data-action="open-account-settings"></button>
+        <button type="button" id="btn-logout" class="btn btn-ghost btn-sm hidden" data-action="logout" data-i18n="auth.logoutBtn"></button>
+        <button type="button" id="btn-open-settings" class="btn btn-secondary btn-settings" data-action="open-settings-modal" data-i18n="nav.settings" data-i18n-title="nav.settings"></button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabs" id="main-tabs">
+    <button class="tab" data-tab="ozet"><span data-i18n="nav.summary"></span></button>
+    <button class="tab" data-tab="parcalar"><span data-i18n="nav.parts"></span> <span class="tab-badge" id="badge-parts">0</span></button>
+    <button class="tab" data-tab="setler"><span data-i18n="nav.sets"></span> <span class="tab-badge" id="badge-sets">0</span></button>
+    <button class="tab" data-tab="eksikler"><span data-i18n="nav.missing"></span> <span class="tab-badge badge-warn" id="badge-missing">0</span></button>
+    <button class="tab" data-tab="takip"><span data-i18n="nav.tracking"></span> <span class="tab-badge" id="badge-loans">0</span></button>
+    <button class="tab" data-tab="raporlar"><span data-i18n="nav.reports"></span></button>
+    <button class="tab" data-tab="ldraw"><span data-i18n="nav.ldraw"></span></button>
+  </nav>
+
+  <div id="auth-gate-root" class="auth-gate hidden"></div>
+
+  <div id="offline-banner" class="offline-banner hidden" role="status" aria-live="polite" data-i18n="offline.banner"></div>
+
+  <main class="container">
+    <!-- OZET -->
+    <section id="tab-ozet" class="tab-panel">
+      <div class="kpi-grid" id="kpi-grid"></div>
+
+      <div id="portfolio-card" class="card hidden"></div>
+
+      <div class="dashboard-grid">
+        <div class="card">
+          <div class="card-header">
+            <h2 data-i18n="summary.brand_summary_title"></h2>
+            <span class="muted" data-i18n="summary.brand_summary_subtitle"></span>
+          </div>
+          <div class="table-wrap">
+            <table id="brand-summary-table">
+              <thead>
+                <tr>
+                  <th data-i18n="summary.col_brand"></th>
+                  <th class="num" data-i18n="summary.col_part_qty"></th>
+                  <th class="num" data-i18n="summary.col_set_count"></th>
+                  <th class="num" data-i18n="summary.col_open_missing"></th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+              <tfoot></tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 data-i18n="summary.brand_chart_title"></h2>
+            <span class="muted" data-i18n="summary.brand_chart_subtitle"></span>
+          </div>
+          <div id="brand-chart" class="bar-chart"></div>
+        </div>
+      </div>
+
+      <details class="card collapsible-card guide-card" id="card-quick-guide" data-collapsible-key="quick_guide">
+        <summary class="collapsible-card-summary">
+          <h2 data-i18n="guide.title"></h2>
+          <svg class="collapsible-card-chevron" width="16" height="16" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </summary>
+        <div class="collapsible-card-body">
+          <div class="guide-grid">
+            <div>
+              <strong data-i18n="guide.parts_title"></strong>
+              <p data-i18n="guide.parts_text"></p>
+            </div>
+            <div>
+              <strong data-i18n="guide.source_title"></strong>
+              <p data-i18n="guide.source_text"></p>
+            </div>
+            <div>
+              <strong data-i18n="guide.tracking_title"></strong>
+              <p data-i18n="guide.tracking_text"></p>
+            </div>
+            <div>
+              <strong data-i18n="guide.excel_title"></strong>
+              <p data-i18n="guide.excel_text"></p>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details id="rss-news-card" class="card collapsible-card news-card hidden" data-collapsible-key="community_news">
+        <summary class="collapsible-card-summary">
+          <div class="collapsible-card-title-group">
+            <h2 data-i18n="integrations.newsTitle"></h2>
+            <span class="muted" data-i18n="integrations.newsSubtitle"></span>
+          </div>
+          <svg class="collapsible-card-chevron" width="16" height="16" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </summary>
+        <div class="collapsible-card-body">
+          <div class="rss-body-actions news-header-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-rss-settings" data-i18n="rss.manageSources"></button>
+            <button type="button" id="btn-refresh-rss" class="btn btn-secondary btn-sm" data-action="refresh-rss" data-i18n="integrations.newsRefresh"></button>
+          </div>
+          <div class="news-toolbar">
+            <input type="search" id="rss-search" data-i18n-placeholder="rss.searchPlaceholder" />
+            <select id="rss-filter-source"><option value="" data-i18n="rss.allSources"></option></select>
+          </div>
+          <div id="rss-source-status" class="news-source-status hidden"></div>
+          <div id="rss-news-body" class="news-list"></div>
+        </div>
+      </details>
+    </section>
+
+    <!-- PARCA ENVANTERI -->
+    <section id="tab-parcalar" class="tab-panel">
+      <div class="toolbar">
+        <div class="filters">
+          <div class="search-input-wrap">
+            <input type="search" id="parts-search" data-i18n-placeholder="parts.search_placeholder" />
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
+          </div>
+          <select id="parts-filter-brand"><option value="" data-i18n="common.all_brands"></option></select>
+          <select id="parts-filter-color-family"><option value="" data-i18n="parts.filterAllColorFamilies"></option></select>
+          <select id="parts-filter-category"><option value="" data-i18n="common.all_categories"></option></select>
+          <select id="parts-filter-connection"><option value="" data-i18n="common.all_connections"></option></select>
+        </div>
+        <div class="toolbar-actions">
+          <button type="button" id="btn-clear-parts-selection" class="btn btn-ghost btn-sm hidden" data-action="clear-table-selection" data-scope="parts" data-i18n="labels.clearSelectionBtn"></button>
+          <details class="toolbar-menu">
+            <summary class="btn btn-secondary toolbar-menu-trigger"><span data-i18n="actions.toolsMenu"></span> <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+            <div class="toolbar-menu-list" role="menu">
+              <button type="button" id="btn-print-parts-labels" class="toolbar-menu-item hidden" data-action="print-labels" data-scope="parts" data-i18n="integrations.printLabel"></button>
+              <a id="export-parts-csv" class="toolbar-menu-item" href="./api/export/parts.csv" data-i18n="actions.download_csv"></a>
+            </div>
+          </details>
+          <button id="btn-add-part" class="btn btn-primary" data-i18n="actions.add_part"></button>
+        </div>
+      </div>
+      <div class="card table-card">
+        <div class="table-wrap">
+          <table id="parts-table" class="compact-table">
+            <thead>
+              <tr>
+                <th class="col-select"><input type="checkbox" id="parts-select-all" data-i18n-aria-label="labels.selectAll" /></th>
+                <th data-i18n="parts.col_part"></th>
+                <th data-i18n="parts.col_color_type"></th>
+                <th data-i18n="parts.col_connection"></th>
+                <th data-i18n="parts.col_stock"></th>
+                <th data-i18n="parts.col_location_condition"></th>
+                <th data-i18n="parts.col_source"></th>
+                <th data-i18n="parts.col_actions"></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETLER -->
+    <section id="tab-setler" class="tab-panel">
+      <div class="toolbar">
+        <div class="filters">
+          <div class="search-input-wrap">
+            <input type="search" id="sets-search" data-i18n-placeholder="sets.search_placeholder" />
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
+          </div>
+          <select id="sets-filter-brand"><option value="" data-i18n="common.all_brands"></option></select>
+          <select id="sets-filter-completeness"><option value="" data-i18n="common.all_completeness"></option></select>
+        </div>
+        <div class="toolbar-actions">
+          <button type="button" id="btn-clear-sets-selection" class="btn btn-ghost btn-sm hidden" data-action="clear-table-selection" data-scope="sets" data-i18n="labels.clearSelectionBtn"></button>
+          <button type="button" id="btn-compare-sets" class="btn btn-secondary btn-sm hidden" data-action="compare-sets" data-i18n="sets.compareBtn"></button>
+          <details class="toolbar-menu">
+            <summary class="btn btn-secondary toolbar-menu-trigger"><span data-i18n="actions.toolsMenu"></span> <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+            <div class="toolbar-menu-list" role="menu">
+              <button type="button" id="btn-print-sets-labels" class="toolbar-menu-item hidden" data-action="print-labels" data-scope="sets" data-i18n="integrations.printLabel"></button>
+              <a id="export-sets-csv" class="toolbar-menu-item" href="./api/export/sets.csv" data-i18n="actions.download_csv"></a>
+            </div>
+          </details>
+          <button id="btn-add-set" class="btn btn-primary" data-i18n="actions.add_set"></button>
+        </div>
+      </div>
+      <div class="card table-card">
+        <div class="table-wrap">
+          <table id="sets-table" class="compact-table">
+            <thead>
+              <tr>
+                <th class="col-select"><input type="checkbox" id="sets-select-all" data-i18n-aria-label="labels.selectAll" /></th>
+                <th data-i18n="sets.col_set"></th>
+                <th data-i18n="sets.col_parts"></th>
+                <th data-i18n="sets.col_status"></th>
+                <th data-i18n="sets.col_location"></th>
+                <th data-i18n="sets.col_source"></th>
+                <th data-i18n="sets.col_actions"></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- EKSIK PARCALAR -->
+    <section id="tab-eksikler" class="tab-panel">
+      <div class="toolbar">
+        <div class="filters">
+          <div class="search-input-wrap">
+            <input type="search" id="missing-search" data-i18n-placeholder="missing.search_placeholder" />
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
+          </div>
+          <select id="missing-filter-brand"><option value="" data-i18n="common.all_brands"></option></select>
+          <select id="missing-filter-color-family"><option value="" data-i18n="missing.filterAllColorFamilies"></option></select>
+          <select id="missing-filter-status"><option value="" data-i18n="common.all_statuses"></option></select>
+          <select id="missing-filter-priority"><option value="" data-i18n="common.all_priorities"></option></select>
+        </div>
+        <div class="toolbar-actions">
+          <details class="toolbar-menu">
+            <summary class="btn btn-secondary toolbar-menu-trigger"><span data-i18n="actions.toolsMenu"></span> <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+            <div class="toolbar-menu-list" role="menu">
+              <a id="export-missing-bricklink" class="toolbar-menu-item hidden" href="./api/export/missing_bricklink.xml" data-i18n="integrations.exportBricklinkXml"></a>
+              <a id="export-missing-csv" class="toolbar-menu-item" href="./api/export/missing.csv" data-i18n="actions.download_csv"></a>
+            </div>
+          </details>
+          <button id="btn-add-missing" class="btn btn-primary" data-i18n="actions.add_missing"></button>
+        </div>
+      </div>
+      <div class="card table-card">
+        <div class="table-wrap">
+          <table id="missing-table" class="compact-table">
+            <thead>
+              <tr>
+                <th data-i18n="missing.col_part"></th>
+                <th data-i18n="missing.col_related_set"></th>
+                <th class="num" data-i18n="missing.col_qty"></th>
+                <th data-i18n="missing.col_status_priority"></th>
+                <th data-i18n="missing.col_date_notes"></th>
+                <th data-i18n="missing.col_actions"></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAKIP (EMANETLER, TAKVIM & CIKIS ARSIVI) -->
+    <section id="tab-takip" class="tab-panel">
+      <div class="subtabs">
+        <button type="button" class="subtab" data-action="takip-subtab" data-subtab="loans">
+          <span data-i18n="takip.subtab_loans"></span> <span class="tab-badge" id="subbadge-loans">0</span>
+        </button>
+        <button type="button" class="subtab" data-action="takip-subtab" data-subtab="calendar">
+          <span data-i18n="takip.subtab_calendar"></span> <span class="tab-badge" id="subbadge-calendar">0</span>
+        </button>
+        <button type="button" class="subtab" data-action="takip-subtab" data-subtab="removals">
+          <span data-i18n="takip.subtab_removals"></span> <span class="tab-badge" id="subbadge-removals">0</span>
+        </button>
+      </div>
+
+      <div id="takip-loans-panel" class="subtab-panel">
+        <div class="card table-card">
+          <div class="table-wrap">
+            <table id="loans-table" class="compact-table">
+              <thead>
+                <tr>
+                  <th data-i18n="loans.col_record"></th>
+                  <th data-i18n="loans.col_type_target"></th>
+                  <th class="num" data-i18n="loans.col_qty"></th>
+                  <th data-i18n="loans.col_dates"></th>
+                  <th data-i18n="loans.col_status"></th>
+                  <th data-i18n="loans.col_actions"></th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="takip-calendar-panel" class="subtab-panel">
+        <div id="loan-calendar-root" class="loan-calendar-layout"></div>
+      </div>
+
+      <div id="takip-removals-panel" class="subtab-panel">
+        <div class="card table-card">
+          <div class="table-wrap">
+            <table id="removals-table" class="compact-table">
+              <thead>
+                <tr>
+                  <th data-i18n="removals.col_record"></th>
+                  <th data-i18n="removals.col_reason"></th>
+                  <th class="num" data-i18n="removals.col_qty"></th>
+                  <th data-i18n="removals.col_target"></th>
+                  <th data-i18n="removals.col_date_notes"></th>
+                  <th data-i18n="removals.col_actions"></th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RAPORLAR -->
+    <section id="tab-raporlar" class="tab-panel">
+      <div id="reports-root"></div>
+    </section>
+
+    <!-- LDRAW -->
+    <section id="tab-ldraw" class="tab-panel">
+      <div id="ldraw-root"></div>
+    </section>
+
+    <!-- AYARLAR -->
+    <section id="tab-ayarlar" class="tab-panel">
+      <div id="settings-console-root" class="settings-console"></div>
+    </section>
+  </main>
+
+  <script src="./js/tab_init.js"></script>
+
+  <footer id="app-footer" class="app-footer hidden"></footer>
+
+  <!-- MODAL -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modal-title" data-i18n="common.record"></h3>
+        <button id="modal-close" class="icon-btn" data-i18n-aria-label="actions.close" data-action="close-modal">&times;</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- FOTOGRAF ONIZLEME MODALI -->
+  <div id="photo-preview-backdrop" class="modal-backdrop photo-preview-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal photo-preview-modal">
+      <div class="modal-header">
+        <h3 id="photo-preview-title" data-i18n="modals.photo_preview"></h3>
+        <button type="button" class="icon-btn" data-i18n-aria-label="actions.close" data-action="close-photo-preview">&times;</button>
+      </div>
+      <div class="photo-preview-body">
+        <img id="photo-preview-img" src="" alt="" />
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./demo-api.js"></script>
+  <script src="./i18n.js"></script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
