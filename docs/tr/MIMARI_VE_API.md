@@ -59,7 +59,7 @@ Brickin minimum operasyonel yükle her yerde çalışacak şekilde tasarlanmış
 ### `public/`
 - `public/index.html`, `public/manifest.webmanifest`
 - `public/i18n.js` — Frontend `I18n` yardımcısı (Node.js testleri için UMD uyumludur).
-- `public/sw.js` — Service Worker (`app-shell-v54`, `app-api-v2`, `app-photos-v1`).
+- `public/sw.js` — Service Worker (`app-shell-v55`, `app-api-v2`, `app-photos-v1`).
 - `public/locales/tr.json`, `public/locales/en.json` — Dil dosyaları (`tr.json` / `en.json`).
 - `public/icons/` — `icon.svg`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`.
 - `public/styles.css` + `public/styles/` (`base.css`, `components.css`, `modals.css`, `reports.css`, `responsive.css`).
@@ -72,7 +72,7 @@ Brickin minimum operasyonel yükle her yerde çalışacak şekilde tasarlanmış
 - `scripts/run_tests.py` — Sıfır bağımlılıklı zaman aşımı korumalı test aracı (`--timeout`, `--idle-timeout`, `--js`, `--cmd`).
 - `scripts/backup_sqlite.py` — WAL-güvenli SQLite CLI `backup` (`--dir` + `--keep` döndürme veya `--output` ile) ve `restore` (`--yes` gerektirir).
 - `scripts/generate_icons.py` — Saf Python RGBA PNG & SVG ikon üreticisi.
-- `tests/` — 12 Python `unittest` modülü (`test_app.py`, `test_c1_portfolio_currency.py`, `test_c2_external_importers.py`, `test_c3a_ldraw_bom.py`, `test_c3b_ldraw_3d.py`, `test_c4_storage_locations.py`, `test_c5_reports.py`, `test_d1_auth_rbac.py`, `test_d2_admin_backup.py`, `test_d4_docker_health.py`, `test_f1_webhooks.py`, `test_i18n.py`) ve 1 Node.js test dosyası (`test_i18n_frontend.mjs`).
+- `tests/` — 14 Python `unittest` modülü (`test_app.py`, `test_c1_portfolio_currency.py`, `test_c2_external_importers.py`, `test_c3a_ldraw_bom.py`, `test_c3b_ldraw_3d.py`, `test_c4_storage_locations.py`, `test_c5_reports.py`, `test_d1_auth_rbac.py`, `test_d2_admin_backup.py`, `test_d4_docker_health.py`, `test_f1_webhooks.py`, `test_i18n.py`, `test_schema_migration_en.py`, `test_security_hardening.py`) ve 1 Node.js test dosyası (`test_i18n_frontend.mjs`).
 
 ---
 
@@ -137,7 +137,7 @@ Tüm yazma ağırlıklı uç noktalar `db.connection_scope(db_path)` içinde ça
 
 ### Service Worker (`public/sw.js`)
 - **Önbellekler:**
-  - `SHELL_CACHE = 'app-shell-v54'` (`install` sırasında tüm statik HTML, CSS, JS modüllerini, dil dosyalarını, manifesti ve ikonları önceden önbelleğe alır; `activate` sırasında eski önbellekleri siler).
+  - `SHELL_CACHE = 'app-shell-v55'` (`install` sırasında tüm statik HTML, CSS, JS modüllerini, dil dosyalarını, manifesti ve ikonları önceden önbelleğe alır; `activate` sırasında eski önbellekleri siler).
   - `API_CACHE = 'app-api-v2'` (`buildApiCacheKey()` aracılığıyla `__sw_lang` ile anahtarlanmış GET yanıtlarını saklar).
   - `PHOTOS_CACHE = 'app-photos-v1'` (değişmez fotoğraf yanıtları).
 - **Getirme Stratejileri (`fetch` dinleyicisi):**
@@ -363,7 +363,7 @@ python scripts/run_tests.py --js
 python scripts/run_tests.py --timeout 60 --idle-timeout 20 --cmd python scripts/backup_sqlite.py --help
 ```
 
-### Doğrulanmış Test Envanteri (Toplam 201 Test)
+### Doğrulanmış Test Envanteri (Toplam 225 Test)
 
 | Dosya | Test Aracı | Test | Kapsam Alanı |
 |---|---|---|---|
@@ -380,6 +380,7 @@ python scripts/run_tests.py --timeout 60 --idle-timeout 20 --cmd python scripts/
 | `tests/test_f1_webhooks.py` | `unittest` | 8 | Webhook gönderimi, gizli anahtar maskeleme, eksik parça ve gecikmiş emanet tetikleyicileri |
 | `tests/test_i18n.py` | `unittest` | 22 | Backend `i18n.py`, dil dosyası tutarlılığı (`tr.json` ve `en.json`), SSR dil ön yüklemesi |
 | `tests/test_schema_migration_en.py` | `unittest` | 3 | İngilizce SQLite şema varsayılanları ve eski Türkçe sütun/değerlerin kayıpsız şema migrasyonu |
+| `tests/test_security_hardening.py` | `unittest` | 24 | CSRF, CSP/başlıklar, çerez bayrakları, hız sınırlama, SSRF, ZIP-bomb/XXE, geri yükleme ve RBAC korumaları |
 | `tests/test_i18n_frontend.mjs` | `node --test` | 11 | `public/i18n.js`, `qrcode.js`, `calendar.js`, `barcode.js`, `ldraw_3d.js` |
 
 ---

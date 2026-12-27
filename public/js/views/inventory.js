@@ -339,6 +339,14 @@ export function renderParts() {
   syncBulkSelectionUI("parts");
 }
 
+function sanitizeManualUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (/^\/api\/manuals\/[^\s"'<>]+$/i.test(raw)) return raw;
+  return "";
+}
+
 export function renderSets() {
   const filtered = getFilteredSets();
   const canEdit = can("manage_inventory");
@@ -366,8 +374,11 @@ export function renderSets() {
       const compatPill = s.compatibility_system && s.compatibility_system !== "Standard / System"
         ? `<span class="pill pill-info">${esc(tVal(s.compatibility_system))}</span>`
         : "";
-      const safeExtUrl = /^https?:\/\//i.test(s.manual_url || "") ? s.manual_url : "";
-      const manualHref = s.manual_pdf_url || safeExtUrl;
+      const safePdfUrl = sanitizeManualUrl(s.manual_pdf_url);
+      const safeExtUrl = /^https?:\/\//i.test(String(s.manual_url || "").trim())
+        ? String(s.manual_url).trim()
+        : "";
+      const manualHref = safePdfUrl || safeExtUrl;
       const manualPill = manualHref
         ? `<a href="${esc(manualHref)}" target="_blank" rel="noopener noreferrer" class="pill pill-info" title="${esc(t("manuals.openPdfBtn"))}">${esc(t("manuals.shortBadge"))}</a>`
         : "";
@@ -399,7 +410,7 @@ export function renderSets() {
         </td>
         <td data-label="${esc(t("sets.col_parts"))}">
           <div class="cell-stack">
-            <div><strong>${esc(s.recorded_part_count)}</strong> <span class="muted">/ ${s.catalog_part_count ?? "-"}</span></div>
+            <div><strong>${esc(s.recorded_part_count)}</strong> <span class="muted">/ ${esc(s.catalog_part_count ?? "-")}</span></div>
             ${pricePerPieceHtml}
             ${missingBadge}
           </div>

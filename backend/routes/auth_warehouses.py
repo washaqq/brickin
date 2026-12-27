@@ -10,6 +10,7 @@ from typing import Any
 import db
 import i18n
 from backend.http_utils import ForbiddenError, RouteResult, _clean_int, json_result
+from backend.repos import auth_rbac
 
 _COOKIE_MAX_AGE = db.SESSION_TTL_DAYS * 86400
 
@@ -22,12 +23,14 @@ def require_ctx_access(ctx: db.RequestContext, lang: str) -> None:
             raise ForbiddenError(i18n.t("errors.warehouse_access_denied", lang))
 
 
-def _session_cookie(token: str) -> str:
-    return f"{db.SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={_COOKIE_MAX_AGE}"
+def _session_cookie(token: str, secure: bool = False) -> str:
+    cookie = f"{db.SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={_COOKIE_MAX_AGE}"
+    return f"{cookie}; Secure" if secure else cookie
 
 
-def _clear_session_cookie() -> str:
-    return f"{db.SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+def _clear_session_cookie(secure: bool = False) -> str:
+    cookie = f"{db.SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+    return f"{cookie}; Secure" if secure else cookie
 
 
 def _warehouse_cookie(warehouse_id: int) -> str:
@@ -38,10 +41,10 @@ def _clear_warehouse_cookie() -> str:
     return f"{db.WAREHOUSE_COOKIE_NAME}=; SameSite=Lax; Path=/; Max-Age=0"
 
 
-def _auth_cookies(raw_token: str | None, warehouse_id: int) -> list[str]:
+def _auth_cookies(raw_token: str | None, warehouse_id: int, secure: bool = False) -> list[str]:
     cookies: list[str] = []
     if raw_token:
-        cookies.append(_session_cookie(raw_token))
+        cookies.append(_session_cookie(raw_token, secure=secure))
     if warehouse_id > 0:
         cookies.append(_warehouse_cookie(warehouse_id))
     else:
@@ -75,6 +78,11 @@ def handle(
         return json_result(HTTPStatus.OK, db.auth_context_payload(new_ctx))
 
     if method == "POST" and path == "/api/auth/register":
+        is_admin = bool(
+            resolved_ctx.authenticated
+            and resolved_ctx.user
+            and resolved_ctx.user.get("is_platform_admin")
+        )
         raw_token, _, new_ctx = db.register_user(
             conn,
             body.get("username") or "",
@@ -84,8 +92,11 @@ def handle(
             lang=lang,
             create_session=True,
             warehouse_name=body.get("warehouse_name") or "",
+            allow_local_upgrade=bool(resolved_ctx.is_loopback or is_admin),
         )
-        cookies = _auth_cookies(raw_token, new_ctx.warehouse_id)
+        cookies = _auth_cookies(
+            raw_token, new_ctx.warehouse_id, secure=resolved_ctx.is_secure
+        )
         return json_result(
             HTTPStatus.CREATED,
             db.auth_context_payload(new_ctx),
@@ -99,7 +110,9 @@ def handle(
             body.get("password") or "",
             lang=lang,
         )
-        cookies = _auth_cookies(raw_token, new_ctx.warehouse_id)
+        cookies = _auth_cookies(
+            raw_token, new_ctx.warehouse_id, secure=resolved_ctx.is_secure
+        )
         return json_result(
             HTTPStatus.OK,
             db.auth_context_payload(new_ctx),
@@ -112,12 +125,18 @@ def handle(
         return json_result(
             HTTPStatus.OK,
             db.auth_context_payload(new_ctx),
-            extra_headers={"Set-Cookie": [_clear_session_cookie(), _clear_warehouse_cookie()]},
+            extra_headers={
+                "Set-Cookie": [
+                    _clear_session_cookie(secure=resolved_ctx.is_secure),
+                    _clear_warehouse_cookie(),
+                ]
+            },
         )
 
     if method == "PUT" and path == "/api/auth/profile":
         db.require_auth(resolved_ctx, lang=lang)
         assert resolved_ctx.user is not None
+        pw_changing = body.get("new_password") is not None and body.get("new_password") != ""
         db.update_profile(
             conn,
             resolved_ctx.user["id"],
@@ -128,10 +147,27 @@ def handle(
             lang=lang,
         )
         wh_cookie = str(resolved_ctx.warehouse_id) if resolved_ctx.warehouse_id > 0 else None
+        active_token = session_token
+        extra_headers: dict[str, str | list[str]] | None = None
+        if pw_changing:
+            active_token = auth_rbac.create_user_session(
+                conn, resolved_ctx.user["id"], resolved_ctx.warehouse_id
+            )
+            extra_headers = {
+                "Set-Cookie": _auth_cookies(
+                    active_token,
+                    resolved_ctx.warehouse_id,
+                    secure=resolved_ctx.is_secure,
+                )
+            }
         new_ctx = db.resolve_request_context(
-            conn, session_token=session_token, warehouse_cookie=wh_cookie
+            conn, session_token=active_token, warehouse_cookie=wh_cookie
         )
-        return json_result(HTTPStatus.OK, db.auth_context_payload(new_ctx))
+        return json_result(
+            HTTPStatus.OK,
+            db.auth_context_payload(new_ctx),
+            extra_headers=extra_headers,
+        )
 
     if path == "/api/warehouses":
         if method == "GET":

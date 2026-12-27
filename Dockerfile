@@ -11,12 +11,14 @@ WORKDIR /app
 RUN groupadd --system appuser \
     && useradd --system --gid appuser --home-dir /app --shell /usr/sbin/nologin appuser \
     && mkdir -p /data /app/scripts \
-    && chown -R appuser:appuser /data /app
+    && chown -R appuser:appuser /data
 
-COPY --chown=appuser:appuser server.py db.py i18n.py excel_importer.py integrations.py LICENSE THIRD_PARTY_NOTICES.md ./
-COPY --chown=appuser:appuser backend/ ./backend/
-COPY --chown=appuser:appuser public/ ./public/
-COPY --chown=appuser:appuser scripts/backup_sqlite.py ./scripts/backup_sqlite.py
+COPY server.py db.py i18n.py excel_importer.py integrations.py LICENSE THIRD_PARTY_NOTICES.md ./
+COPY backend/ ./backend/
+COPY public/ ./public/
+COPY scripts/backup_sqlite.py ./scripts/backup_sqlite.py
+
+RUN chmod -R a+rX /app
 
 USER appuser
 

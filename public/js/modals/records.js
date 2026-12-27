@@ -459,11 +459,20 @@ export function generateFormBarcode(scope = "parts") {
   showToast(t("toast.barcode_generated"));
 }
 
+function sanitizeManualUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (/^\/api\/manuals\/[^\s"'<>]+$/i.test(raw)) return raw;
+  return "";
+}
+
 function renderManualFieldHtml(existing) {
-  const hasPdf = Boolean(existing?.manual_pdf_url);
+  const safePdfUrl = sanitizeManualUrl(existing?.manual_pdf_url);
+  const hasPdf = Boolean(safePdfUrl);
   const currentInfoHtml = hasPdf
     ? `<div class="manual-current-row">
-         <a href="${esc(existing.manual_pdf_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">${esc(t("manuals.openPdfBtn"))}</a>
+         <a href="${esc(safePdfUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">${esc(t("manuals.openPdfBtn"))}</a>
          <span class="muted">${esc(existing.manual_pdf_filename || t("manuals.currentPdfSaved"))}${existing.manual_pdf_size ? ` (${esc(formatBytes(existing.manual_pdf_size))})` : ""}</span>
        </div>`
     : "";
@@ -1550,7 +1559,7 @@ export async function openSetDetail(setCode) {
          <div><span class="muted">${esc(t("sets.field_completeness"))}:</span> ${statusPill(s.completeness_status)}</div>
          <div><span class="muted">${esc(t("sets.eolStatus"))}:</span> ${formatEolBadge(s.eol_status, { showNone: true })}</div>
          <div><span class="muted">${esc(t("sets.field_box_manual"))}:</span> ${esc(s.box_manual ? tVal(s.box_manual) : "-")}</div>
-         <div><span class="muted">${esc(t("sets.field_recorded_parts"))}:</span> <strong>${esc(s.recorded_part_count)}</strong> / ${s.catalog_part_count ?? "-"}</div>
+         <div><span class="muted">${esc(t("sets.field_recorded_parts"))}:</span> <strong>${esc(s.recorded_part_count)}</strong> / ${esc(s.catalog_part_count ?? "-")}</div>
          <div><span class="muted">${esc(t("sets.field_open_missing"))}:</span> <strong>${esc(s.open_missing_quantity)}</strong></div>
          <div><span class="muted">${esc(t("sets.field_storage"))}:</span> ${esc(s.storage_location || "-")}</div>
          ${
@@ -1566,25 +1575,28 @@ export async function openSetDetail(setCode) {
          }
          ${s.notes ? `<div class="full"><span class="muted">${esc(t("sets.field_notes"))}:</span> ${esc(s.notes)}</div>` : ""}
        </div>
-       ${
-         s.manual_pdf_url || /^https?:\/\//i.test(s.manual_url || "")
-           ? `<div class="detail-section">
+       ${(() => {
+         const safePdfUrl = sanitizeManualUrl(s.manual_pdf_url);
+         const safeExtUrl = /^https?:\/\//i.test(String(s.manual_url || "").trim())
+           ? String(s.manual_url).trim()
+           : "";
+         if (!safePdfUrl && !safeExtUrl) return "";
+         return `<div class="detail-section">
                 <h4>${esc(t("manuals.sectionTitle"))}</h4>
                 <div class="deep-links-grid">
                   ${
-                    s.manual_pdf_url
-                      ? `<a class="btn btn-primary btn-sm" href="${esc(s.manual_pdf_url)}" target="_blank" rel="noopener noreferrer">${esc(t("manuals.openPdfBtn"))}</a>`
+                    safePdfUrl
+                      ? `<a class="btn btn-primary btn-sm" href="${esc(safePdfUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("manuals.openPdfBtn"))}</a>`
                       : ""
                   }
                   ${
-                    /^https?:\/\//i.test(s.manual_url || "")
-                      ? `<a class="btn btn-secondary btn-sm" href="${esc(s.manual_url)}" target="_blank" rel="noopener noreferrer">${esc(t("manuals.openExternalUrlBtn"))}</a>`
+                    safeExtUrl
+                      ? `<a class="btn btn-secondary btn-sm" href="${esc(safeExtUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("manuals.openExternalUrlBtn"))}</a>`
                       : ""
                   }
                 </div>
-              </div>`
-           : ""
-       }
+              </div>`;
+       })()}
        ${renderSourceDetailSection(s, `${s.set_code} — ${s.set_name}`)}
        ${renderLoansDetailSection(data.loans)}
        <div class="detail-section">

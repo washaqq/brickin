@@ -480,7 +480,7 @@ class I18nStaticAuditTest(unittest.TestCase):
         self.assertNotIn("bricksdirect.com/tr/search", db_core_text)
         self.assertNotIn("webuybricks.com/search", db_core_text)
 
-        # 3. Label studio, QR, barcode, calendar, auth, reports & LDraw 3D modules exist & precached in sw.js (app-shell-v54)
+        # 3. Label studio, QR, barcode, calendar, auth, reports & LDraw 3D modules exist & precached in sw.js (app-shell-v55)
         labels_js = PUBLIC_DIR / "js" / "modals" / "labels.js"
         barcode_js = PUBLIC_DIR / "js" / "barcode.js"
         calendar_js = PUBLIC_DIR / "js" / "calendar.js"
@@ -500,7 +500,8 @@ class I18nStaticAuditTest(unittest.TestCase):
         self.assertTrue(reports_js.exists(), "Expected public/js/views/reports.js to exist")
         self.assertTrue(reports_css.exists(), "Expected public/styles/reports.css to exist")
         sw_text = (PUBLIC_DIR / "sw.js").read_text(encoding="utf-8")
-        self.assertIn("app-shell-v54", sw_text)
+        self.assertIn("app-shell-v55", sw_text)
+        self.assertIn("'/js/tab_init.js'", sw_text)
         self.assertIn("app-api-v2", sw_text)
         self.assertIn("app-photos-v1", sw_text)
         self.assertIn("'/api/admin/'", sw_text)
@@ -843,14 +844,16 @@ class I18nLiveApiAndCacheTest(unittest.TestCase):
                 msg=f"Expected Cache-Control containing 'no-cache' for {path}, got {cc!r}",
             )
 
-        # Uploaded photo still keeps immutable caching
+        # Uploaded photo uses private authenticated caching (MEDIUM-07)
         png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"CACHE".ljust(32, b"\x00")).decode("ascii")
         st, _, raw = self._raw("POST", "/api/photos", {"data": png_b64})
         self.assertEqual(st, 201)
         photo_url = json.loads(raw)["photo_url"]
         st_p, hdr_p, _ = self._raw("GET", photo_url)
         self.assertEqual(st_p, 200)
-        self.assertIn("immutable", hdr_p.get("cache-control", "").lower())
+        self.assertIn("private", hdr_p.get("cache-control", "").lower())
+        self.assertIn("max-age=3600", hdr_p.get("cache-control", "").lower())
+        self.assertEqual(hdr_p.get("vary"), "Cookie")
 
     def test_bilingual_color_columns_in_csv_and_excel_roundtrip(self) -> None:
         # Check CSV headers for parts.csv and missing.csv in TR and EN

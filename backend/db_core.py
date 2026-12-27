@@ -237,7 +237,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "exchange_rate_provider": "frankfurter",
     "manual_exchange_rates_json": "{}",
     "auth_mode": "",
-    "allow_public_registration": "true",
+    "allow_public_registration": "false",
     "lego_deep_links_enabled": "true",
     "bricklink_xml_export_enabled": "true",
     "rebrickable_enabled": "false",
@@ -703,6 +703,23 @@ def connection_scope(db_path: Path) -> Iterator[sqlite3.Connection]:
         raise
     finally:
         conn.close()
+
+
+@contextmanager
+def immediate_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """Execute a block inside an explicit BEGIN IMMEDIATE transaction when not already in one."""
+    started = False
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        started = True
+    try:
+        yield
+        if started and conn.in_transaction:
+            conn.commit()
+    except Exception:
+        if started and conn.in_transaction:
+            conn.rollback()
+        raise
 
 
 _LOOKUP_OPTIONS_DDL = """

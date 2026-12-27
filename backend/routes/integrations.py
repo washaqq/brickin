@@ -59,6 +59,8 @@ def handle(
             b64 = b64.strip()
             if not b64:
                 raise ValueError(i18n.t("errors.photo_data_empty", lang))
+            if len(b64) > ((MAX_PHOTO_BYTES * 4) // 3) + 4:
+                raise PayloadTooLargeError(i18n.t("errors.photo_too_large", lang))
             try:
                 raw = base64.b64decode(b64, validate=True)
             except (binascii.Error, ValueError) as exc:
@@ -95,7 +97,10 @@ def handle(
         except ValueError as exc:
             return json_result(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except RuntimeError as exc:
-            return json_result(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+            return json_result(
+                HTTPStatus.BAD_GATEWAY,
+                {"error": integrations.scrub_sensitive_error(str(exc))},
+            )
 
     if method == "POST" and path == "/api/integrations/webhooks/test":
         require_ctx_access(resolved_ctx, lang)
@@ -307,7 +312,15 @@ def handle(
         except LookupError as exc:
             return json_result(HTTPStatus.NOT_FOUND, {"error": str(exc)})
         except RuntimeError as exc:
-            return json_result(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+            secrets = (
+                api_key,
+                (raw_settings.get("brickset_api_key") or "").strip(),
+                (raw_settings.get("rebrickable_api_key") or "").strip(),
+            )
+            return json_result(
+                HTTPStatus.BAD_GATEWAY,
+                {"error": integrations.scrub_sensitive_error(str(exc), secrets)},
+            )
 
     if path == "/api/integrations/rss":
         require_ctx_access(resolved_ctx, lang)

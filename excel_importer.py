@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import io
+import re
 import sqlite3
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
@@ -13,6 +14,43 @@ from typing import Any
 
 import db
 import i18n
+
+MAX_XLSX_BYTES: int = 15 * 1024 * 1024  # 15 MB
+MAX_XLSX_ZIP_ENTRIES: int = 500
+MAX_XLSX_UNCOMPRESSED_BYTES: int = 50 * 1024 * 1024  # 50 MB
+_ZIP_CHUNK_SIZE: int = 64 * 1024
+
+_UNSAFE_XML_BYTES_RE = re.compile(rb"<!\s*(?:doctype|entity)", re.IGNORECASE)
+_UNSAFE_XML_TEXT_RE = re.compile(r"<!\s*(?:doctype|entity)", re.IGNORECASE)
+
+
+class _UnsafeXmlError(ValueError):
+    """Internal marker so XML entity/DOCTYPE rejections preserve their specific error message."""
+
+
+def _check_xml_safe(xml_bytes: bytes | bytearray, lang: str = "en") -> None:
+    """Reject XML payloads containing <!DOCTYPE or <!ENTITY declarations before parsing."""
+    raw = bytes(xml_bytes)
+    if _UNSAFE_XML_BYTES_RE.search(raw):
+        raise _UnsafeXmlError(i18n.t("errors.import_xml_unsafe", lang))
+    no_nulls = raw.replace(b"\x00", b"")
+    if _UNSAFE_XML_BYTES_RE.search(no_nulls):
+        raise _UnsafeXmlError(i18n.t("errors.import_xml_unsafe", lang))
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            decoded = raw.decode("utf-16")
+            if _UNSAFE_XML_TEXT_RE.search(decoded):
+                raise _UnsafeXmlError(i18n.t("errors.import_xml_unsafe", lang))
+        except UnicodeDecodeError:
+            pass
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            decoded = raw.decode(enc)
+            if _UNSAFE_XML_TEXT_RE.search(decoded):
+                raise _UnsafeXmlError(i18n.t("errors.import_xml_unsafe", lang))
+            break
+        except UnicodeDecodeError:
+            continue
 
 MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -31,9 +69,14 @@ EXPECTED_SHEETS: set[str] = {
 
 
 def _col_to_index(col_letters: str) -> int:
+    if not col_letters:
+        raise ValueError("Empty column reference")
     idx = 0
     for ch in col_letters:
-        idx = idx * 26 + (ord(ch.upper()) - ord("A") + 1)
+        up = ch.upper()
+        if not ("A" <= up <= "Z"):
+            raise ValueError(f"Invalid column character: {ch!r}")
+        idx = idx * 26 + (ord(up) - ord("A") + 1)
     return idx - 1
 
 
@@ -252,20 +295,53 @@ def build_import_template_xlsx(lang: str = "en") -> bytes:
     return buf.getvalue()
 
 
+def _read_zip_xml_bounded(
+    zf: zipfile.ZipFile,
+    member_name: str,
+    read_budget: list[int],
+    lang: str,
+) -> ET.Element:
+    info = zf.getinfo(member_name)
+    if info.file_size < 0 or info.file_size > MAX_XLSX_UNCOMPRESSED_BYTES:
+        raise ValueError(i18n.t("errors.invalid_xlsx", lang))
+    buf = bytearray()
+    with zf.open(info, "r") as fp:
+        while True:
+            chunk = fp.read(_ZIP_CHUNK_SIZE)
+            if not chunk:
+                break
+            read_budget[0] += len(chunk)
+            if read_budget[0] > MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise ValueError(i18n.t("errors.invalid_xlsx", lang))
+            buf.extend(chunk)
+    raw_xml = bytes(buf)
+    _check_xml_safe(raw_xml, lang=lang)
+    cleaned = raw_xml[3:] if raw_xml.startswith(b"\xef\xbb\xbf") else raw_xml
+    return ET.fromstring(cleaned)
+
+
 def parse_xlsx_bytes(data: bytes, lang: str = "en") -> dict[str, list[dict[str, str | None]]]:
     """Parse all worksheets into a dict of {sheet_name: [row_dict_by_header]}."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_XLSX_BYTES:
+        raise ValueError(i18n.t("errors.invalid_xlsx", lang))
     try:
         sheets_out: dict[str, list[dict[str, str | None]]] = {}
+        read_budget = [0]
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_XLSX_ZIP_ENTRIES:
+                raise ValueError(i18n.t("errors.invalid_xlsx", lang))
+
+            names = {info.filename for info in infos}
             shared_strings: list[str] = []
-            if "xl/sharedStrings.xml" in zf.namelist():
-                sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            if "xl/sharedStrings.xml" in names:
+                sroot = _read_zip_xml_bounded(zf, "xl/sharedStrings.xml", read_budget, lang)
                 for si in sroot.findall("main:si", NS):
                     parts = [t.text or "" for t in si.iter(f"{{{MAIN_NS}}}t")]
                     shared_strings.append("".join(parts))
 
-            wb = ET.fromstring(zf.read("xl/workbook.xml"))
-            rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            wb = _read_zip_xml_bounded(zf, "xl/workbook.xml", read_budget, lang)
+            rels = _read_zip_xml_bounded(zf, "xl/_rels/workbook.xml.rels", read_budget, lang)
             rel_map = {r.attrib["Id"]: r.attrib["Target"] for r in rels}
 
             for sheet_el in wb.findall(".//main:sheet", NS):
@@ -274,7 +350,7 @@ def parse_xlsx_bytes(data: bytes, lang: str = "en") -> dict[str, list[dict[str, 
                 target = rel_map[rid].lstrip("/")
                 if not target.startswith("xl/"):
                     target = f"xl/{target}"
-                sroot = ET.fromstring(zf.read(target))
+                sroot = _read_zip_xml_bounded(zf, target, read_budget, lang)
 
                 raw_rows: list[dict[int, str | None]] = []
                 for row_el in sroot.findall(".//main:row", NS):
@@ -291,7 +367,10 @@ def parse_xlsx_bytes(data: bytes, lang: str = "en") -> dict[str, list[dict[str, 
 
                         val: str | None = None
                         if cell_type == "s" and v_el is not None and v_el.text is not None:
-                            val = shared_strings[int(v_el.text)]
+                            ss_idx = int(v_el.text)
+                            if ss_idx < 0 or ss_idx >= len(shared_strings):
+                                raise IndexError("Shared string index out of range")
+                            val = shared_strings[ss_idx]
                         elif cell_type == "inlineStr" and is_el is not None:
                             val = "".join(t.text or "" for t in is_el.iter(f"{{{MAIN_NS}}}t"))
                         elif cell_type == "str" and v_el is not None:
@@ -322,7 +401,9 @@ def parse_xlsx_bytes(data: bytes, lang: str = "en") -> dict[str, list[dict[str, 
                 sheets_out[name] = records
 
         return sheets_out
-    except (zipfile.BadZipFile, ET.ParseError, KeyError) as exc:
+    except _UnsafeXmlError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, ET.ParseError, KeyError, IndexError, ValueError, RuntimeError) as exc:
         raise ValueError(i18n.t("errors.invalid_xlsx", lang)) from exc
 
 
@@ -332,6 +413,7 @@ def import_xlsx_into_db(
     replace: bool = True,
     lang: str = "en",
     warehouse_id: int = 1,
+    can_view_prices: bool = True,
 ) -> dict[str, int]:
     """Load parsed XLSX sheets (TR or EN headers) into SQLite tables for the target warehouse."""
     wid = int(warehouse_id)
@@ -400,8 +482,16 @@ def import_xlsx_into_db(
             )
             or "Standard / System"
         )
+        set_purchase_price = _to_float(_get_col(row, "Purchase Price", "Satın Alma Fiyatı")) if can_view_prices else None
+        set_currency = ((_get_col(row, "Currency", "Para Birimi") or "USD").strip() or "USD") if can_view_prices else "USD"
+        set_current_value = _to_float(_get_col(row, "Current Value", "Güncel Değer")) if can_view_prices else None
+        set_price_update_sql = (
+            "purchase_price = excluded.purchase_price, currency = excluded.currency, current_value = excluded.current_value,"
+            if can_view_prices
+            else ""
+        )
         conn.execute(
-            """
+            f"""
             INSERT INTO sets (
                 warehouse_id, set_code, brand, set_name, theme_series, year,
                 catalog_part_count, completeness_status, box_manual,
@@ -423,11 +513,9 @@ def import_xlsx_into_db(
                 source_type = excluded.source_type,
                 source_date = excluded.source_date,
                 source_person_place = excluded.source_person_place,
-                purchase_price = excluded.purchase_price,
-                currency = excluded.currency,
+                {set_price_update_sql}
                 compatibility_system = excluded.compatibility_system,
                 barcode = excluded.barcode,
-                current_value = excluded.current_value,
                 eol_status = excluded.eol_status,
                 inventory_status = excluded.inventory_status
             """,
@@ -448,11 +536,11 @@ def import_xlsx_into_db(
                 i18n.canonicalize_value((_get_col(row, "Source Type", "Kaynak Türü") or "").strip()),
                 _excel_serial_to_iso(_get_col(row, "Source Date", "Kaynak Tarihi")),
                 (_get_col(row, "Source Person / Place", "Kaynak Kişi / Yer") or "").strip(),
-                _to_float(_get_col(row, "Purchase Price", "Satın Alma Fiyatı")),
-                (_get_col(row, "Currency", "Para Birimi") or "USD").strip() or "USD",
+                set_purchase_price,
+                set_currency,
                 compat,
                 (_get_col(row, "Barcode", "Barkod") or "").strip(),
-                _to_float(_get_col(row, "Current Value", "Güncel Değer")),
+                set_current_value,
                 (_get_col(row, "EOL Status", "EOL Durumu") or "").strip(),
                 inv_status,
             ),
@@ -486,8 +574,15 @@ def import_xlsx_into_db(
             )
             or "Standard / System"
         )
+        part_purchase_price = _to_float(_get_col(row, "Purchase Price", "Satın Alma Fiyatı")) if can_view_prices else None
+        part_currency = ((_get_col(row, "Currency", "Para Birimi") or "USD").strip() or "USD") if can_view_prices else "USD"
+        part_price_update_sql = (
+            "purchase_price = excluded.purchase_price, currency = excluded.currency,"
+            if can_view_prices
+            else ""
+        )
         conn.execute(
-            """
+            f"""
             INSERT INTO parts (
                 warehouse_id, part_id, brand, part_code, part_name, color, color_family, category,
                 set_connection, linked_set_code, quantity, target_quantity,
@@ -512,8 +607,7 @@ def import_xlsx_into_db(
                 source_type = excluded.source_type,
                 source_date = excluded.source_date,
                 source_person_place = excluded.source_person_place,
-                purchase_price = excluded.purchase_price,
-                currency = excluded.currency,
+                {part_price_update_sql}
                 compatibility_system = excluded.compatibility_system,
                 barcode = excluded.barcode,
                 inventory_status = excluded.inventory_status
@@ -539,8 +633,8 @@ def import_xlsx_into_db(
                 i18n.canonicalize_value((_get_col(row, "Source Type", "Kaynak Türü") or "").strip()),
                 _excel_serial_to_iso(_get_col(row, "Source Date", "Kaynak Tarihi")),
                 (_get_col(row, "Source Person / Place", "Kaynak Kişi / Yer") or "").strip(),
-                _to_float(_get_col(row, "Purchase Price", "Satın Alma Fiyatı")),
-                (_get_col(row, "Currency", "Para Birimi") or "USD").strip() or "USD",
+                part_purchase_price,
+                part_currency,
                 compat,
                 (_get_col(row, "Barcode", "Barkod") or "").strip(),
                 inv_status,

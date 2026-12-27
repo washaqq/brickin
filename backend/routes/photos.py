@@ -48,25 +48,43 @@ def handle(
                 HTTPStatus.BAD_REQUEST, {"error": i18n.t("errors.invalid_photo_id", lang)}
             )
         brand_logo_id = (db.get_branding(conn).get("logo_photo_id") or "").strip()
-        if brand_logo_id and photo_id == brand_logo_id:
+        is_brand_logo = bool(brand_logo_id and photo_id == brand_logo_id)
+        is_invoice = False
+        if is_brand_logo:
             photo = db.get_photo(conn, photo_id, warehouse_id=None)
         else:
             require_ctx_access(resolved_ctx, lang)
             photo = db.get_photo(conn, photo_id, warehouse_id=wid)
-            if photo and db.is_invoice_photo(conn, photo_id, warehouse_id=wid) and not resolved_ctx.permissions.get("view_prices_invoices", False):
-                raise ForbiddenError(i18n.t("errors.forbidden", lang))
+            if photo:
+                is_invoice = db.is_invoice_photo(conn, photo_id, warehouse_id=wid)
+                if is_invoice and not resolved_ctx.permissions.get("view_prices_invoices", False):
+                    raise ForbiddenError(i18n.t("errors.forbidden", lang))
         if not photo:
             return json_result(
                 HTTPStatus.NOT_FOUND, {"error": i18n.t("errors.photo_not_found", lang)}
             )
+        if is_brand_logo:
+            photo_headers = {
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "X-Content-Type-Options": "nosniff",
+            }
+        elif is_invoice:
+            photo_headers = {
+                "Cache-Control": "private, no-store",
+                "Vary": "Cookie",
+                "X-Content-Type-Options": "nosniff",
+            }
+        else:
+            photo_headers = {
+                "Cache-Control": "private, max-age=3600",
+                "Vary": "Cookie",
+                "X-Content-Type-Options": "nosniff",
+            }
         return bytes_result(
             HTTPStatus.OK,
             photo["mime_type"],
             bytes(photo["data"]),
-            extra_headers={
-                "Cache-Control": "public, max-age=31536000, immutable",
-                "X-Content-Type-Options": "nosniff",
-            },
+            extra_headers=photo_headers,
         )
 
     if method == "POST" and path == "/api/photos":
@@ -80,6 +98,8 @@ def handle(
         b64 = b64.strip()
         if not b64:
             raise ValueError(i18n.t("errors.photo_data_empty", lang))
+        if len(b64) > ((MAX_PHOTO_BYTES * 4) // 3) + 4:
+            raise PayloadTooLargeError(i18n.t("errors.photo_too_large", lang))
         try:
             raw = base64.b64decode(b64, validate=True)
         except (binascii.Error, ValueError) as exc:
@@ -166,7 +186,8 @@ def handle(
             bytes(manual["data"]),
             extra_headers={
                 "Content-Disposition": f'inline; filename="{safe_name}"',
-                "Cache-Control": "public, max-age=31536000, immutable",
+                "Cache-Control": "private, max-age=3600",
+                "Vary": "Cookie",
                 "X-Content-Type-Options": "nosniff",
             },
         )
@@ -182,6 +203,8 @@ def handle(
         b64 = b64.strip()
         if not b64:
             raise ValueError(i18n.t("errors.manual_data_empty", lang))
+        if len(b64) > ((MAX_MANUAL_BYTES * 4) // 3) + 4:
+            raise PayloadTooLargeError(i18n.t("errors.manual_too_large", lang))
         try:
             raw = base64.b64decode(b64, validate=True)
         except (binascii.Error, ValueError) as exc:

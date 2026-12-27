@@ -16,6 +16,7 @@ from backend.repos.inventory import infer_color_family, normalize_color_family
 MAX_LDRAW_BYTES: int = 5 * 1024 * 1024  # 5 MB
 MAX_IO_UNCOMPRESSED_BYTES: int = 15 * 1024 * 1024  # 15 MB
 MAX_SUBMODEL_DEPTH: int = 16
+MAX_VISIT_BUDGET: int = 200_000
 VALID_MATCH_MODES: tuple[str, ...] = ("exact", "color_family", "any_color")
 
 _ZIP_CHUNK_SIZE: int = 64 * 1024
@@ -615,11 +616,42 @@ def parse_ldraw_bom(text: str, main_name: str = "") -> dict[str, Any]:
     """Parse an LDraw .ldr or multi-part .mpd document into an aggregated BOM."""
     blocks, main_key, submodels_found = _split_ldraw_blocks(text, main_name=main_name)
 
-    counts: dict[tuple[str, int], int] = defaultdict(int)
     warnings: list[str] = []
+    memo: dict[tuple[str, int], dict[tuple[str, int], int]] = {}
+    visits = 0
+    budget_exceeded = False
 
-    def _walk(block_key: str, inherited_color: int, depth: int, visiting: frozenset[str]) -> None:
+    def _hit_budget() -> bool:
+        nonlocal visits, budget_exceeded
+        if budget_exceeded:
+            return True
+        visits += 1
+        if visits > MAX_VISIT_BUDGET:
+            budget_exceeded = True
+            warnings.append(
+                f"Max LDraw visit budget ({MAX_VISIT_BUDGET}) exceeded; BOM truncated"
+            )
+            return True
+        return False
+
+    def _walk(
+        block_key: str,
+        inherited_color: int,
+        depth: int,
+        visiting: frozenset[str],
+    ) -> tuple[dict[tuple[str, int], int], bool]:
+        if _hit_budget():
+            return ({}, False)
+        memo_key = (block_key, inherited_color)
+        cached = memo.get(memo_key)
+        if cached is not None:
+            return (cached, True)
+
+        local_counts: dict[tuple[str, int], int] = defaultdict(int)
+        fully_resolved = True
         for raw_line in blocks.get(block_key, ()):
+            if _hit_budget():
+                return (local_counts, False)
             stripped = raw_line.strip()
             if not stripped or stripped[0] != "1":
                 continue
@@ -640,21 +672,35 @@ def parse_ldraw_bom(text: str, main_name: str = "") -> dict[str, Any]:
             if sub_key in blocks:
                 if sub_key in visiting:
                     warnings.append(f"Cycle detected in submodel '{raw_part}'")
+                    fully_resolved = False
                     continue
                 if depth >= MAX_SUBMODEL_DEPTH:
                     warnings.append(
                         f"Max submodel depth ({MAX_SUBMODEL_DEPTH}) exceeded at '{raw_part}'"
                     )
+                    fully_resolved = False
                     continue
-                _walk(sub_key, effective_color, depth + 1, visiting | {sub_key})
+                sub_counts, sub_resolved = _walk(
+                    sub_key, effective_color, depth + 1, visiting | {sub_key}
+                )
+                for k, v in sub_counts.items():
+                    local_counts[k] += v
+                if not sub_resolved:
+                    fully_resolved = False
+                if budget_exceeded:
+                    return (local_counts, False)
                 continue
 
             part_code = normalize_part_code(raw_part)
             if not part_code:
                 continue
-            counts[(part_code, effective_color)] += 1
+            local_counts[(part_code, effective_color)] += 1
 
-    _walk(main_key, 16, 0, frozenset({main_key}))
+        if fully_resolved and not budget_exceeded:
+            memo[memo_key] = local_counts
+        return (local_counts, fully_resolved)
+
+    counts, _ = _walk(main_key, 16, 0, frozenset({main_key}))
 
     bom: list[dict[str, Any]] = []
     total_parts = 0
@@ -697,6 +743,8 @@ def extract_ldraw_scene(
     instances: list[dict[str, Any]] = []
     primitives: list[dict[str, Any]] = []
     truncated = False
+    budget_exceeded = False
+    visits = 0
     max_step = 0
 
     min_x = min_y = min_z = math.inf
@@ -740,10 +788,17 @@ def extract_ldraw_scene(
         depth: int,
         visiting: frozenset[str],
     ) -> None:
-        nonlocal truncated, max_step
+        nonlocal truncated, budget_exceeded, visits, max_step
+        if budget_exceeded or (len(instances) >= inst_limit and len(primitives) >= prim_limit and truncated):
+            return
         step = current_step
         for raw_line in blocks.get(block_key, ()):
-            if len(instances) >= inst_limit and len(primitives) >= prim_limit and truncated:
+            if budget_exceeded or (len(instances) >= inst_limit and len(primitives) >= prim_limit and truncated):
+                return
+            visits += 1
+            if visits > MAX_VISIT_BUDGET:
+                truncated = True
+                budget_exceeded = True
                 return
             stripped = raw_line.strip()
             if not stripped:
@@ -793,6 +848,8 @@ def extract_ldraw_scene(
                         depth + 1,
                         visiting | {sub_key},
                     )
+                    if budget_exceeded or (len(instances) >= inst_limit and len(primitives) >= prim_limit and truncated):
+                        return
                     continue
 
                 if len(instances) >= inst_limit:

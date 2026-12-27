@@ -59,7 +59,7 @@ Brickin is built to run anywhere with minimal operational overhead:
 ### `public/`
 - `public/index.html`, `public/manifest.webmanifest`
 - `public/i18n.js` — Frontend `I18n` helper (also UMD-compatible for Node.js tests).
-- `public/sw.js` — Service Worker (`app-shell-v54`, `app-api-v2`, `app-photos-v1`).
+- `public/sw.js` — Service Worker (`app-shell-v55`, `app-api-v2`, `app-photos-v1`).
 - `public/locales/tr.json`, `public/locales/en.json` — Translation dictionaries.
 - `public/icons/` — `icon.svg`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`.
 - `public/styles.css` + `public/styles/` (`base.css`, `components.css`, `modals.css`, `reports.css`, `responsive.css`).
@@ -72,7 +72,7 @@ Brickin is built to run anywhere with minimal operational overhead:
 - `scripts/run_tests.py` — Zero-dependency watchdog test runner (`--timeout`, `--idle-timeout`, `--js`, `--cmd`).
 - `scripts/backup_sqlite.py` — WAL-safe SQLite CLI `backup` (with `--dir` + `--keep` rotation or `--output`) and `restore` (requires `--yes`).
 - `scripts/generate_icons.py` — Pure-Python RGBA PNG & SVG icon generator.
-- `tests/` — 12 Python `unittest` modules (`test_app.py`, `test_c1_portfolio_currency.py`, `test_c2_external_importers.py`, `test_c3a_ldraw_bom.py`, `test_c3b_ldraw_3d.py`, `test_c4_storage_locations.py`, `test_c5_reports.py`, `test_d1_auth_rbac.py`, `test_d2_admin_backup.py`, `test_d4_docker_health.py`, `test_f1_webhooks.py`, `test_i18n.py`) and 1 Node.js test file (`test_i18n_frontend.mjs`).
+- `tests/` — 14 Python `unittest` modules (`test_app.py`, `test_c1_portfolio_currency.py`, `test_c2_external_importers.py`, `test_c3a_ldraw_bom.py`, `test_c3b_ldraw_3d.py`, `test_c4_storage_locations.py`, `test_c5_reports.py`, `test_d1_auth_rbac.py`, `test_d2_admin_backup.py`, `test_d4_docker_health.py`, `test_f1_webhooks.py`, `test_i18n.py`, `test_schema_migration_en.py`, `test_security_hardening.py`) and 1 Node.js test file (`test_i18n_frontend.mjs`).
 
 ---
 
@@ -137,7 +137,7 @@ When serving `GET /` or `GET /index.html`:
 
 ### Service Worker (`public/sw.js`)
 - **Caches:**
-  - `SHELL_CACHE = 'app-shell-v54'` (pre-caches all static HTML, CSS, JS modules, locales, manifest, and icons on `install`; deletes old caches on `activate`).
+  - `SHELL_CACHE = 'app-shell-v55'` (pre-caches all static HTML, CSS, JS modules, locales, manifest, and icons on `install`; deletes old caches on `activate`).
   - `API_CACHE = 'app-api-v2'` (stores GET responses keyed with `__sw_lang` via `buildApiCacheKey()`).
   - `PHOTOS_CACHE = 'app-photos-v1'` (immutable photo responses).
 - **Fetch Strategies (`fetch` listener):**
@@ -363,7 +363,7 @@ python scripts/run_tests.py --js
 python scripts/run_tests.py --timeout 60 --idle-timeout 20 --cmd python scripts/backup_sqlite.py --help
 ```
 
-### Verified Test Inventory (201 Total Tests)
+### Verified Test Inventory (225 Total Tests)
 
 | File | Runner | Tests | Coverage Area |
 |---|---|---|---|
@@ -380,6 +380,7 @@ python scripts/run_tests.py --timeout 60 --idle-timeout 20 --cmd python scripts/
 | `tests/test_f1_webhooks.py` | `unittest` | 8 | Webhook dispatch, secret masking, missing-part & overdue-loan triggers |
 | `tests/test_i18n.py` | `unittest` | 22 | Backend `i18n.py`, locale parity (`tr.json` vs `en.json`), SSR language hydration |
 | `tests/test_schema_migration_en.py` | `unittest` | 3 | English SQLite schema defaults & lossless legacy Turkish column/value migration |
+| `tests/test_security_hardening.py` | `unittest` | 24 | CSRF, CSP/headers, cookie flags, rate limiting, SSRF, ZIP-bomb/XXE, restore & RBAC guards |
 | `tests/test_i18n_frontend.mjs` | `node --test` | 11 | `public/i18n.js`, `qrcode.js`, `calendar.js`, `barcode.js`, `ldraw_3d.js` |
 
 ---

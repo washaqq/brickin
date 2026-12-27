@@ -1,12 +1,10 @@
-const SHELL_CACHE = 'app-shell-v54';
+const SHELL_CACHE = 'app-shell-v55';
 const API_CACHE = 'app-api-v2';
 const PHOTOS_CACHE = 'app-photos-v1';
 
 const ACTIVE_CACHES = [SHELL_CACHE, API_CACHE, PHOTOS_CACHE];
 
 const APP_SHELL_URLS = [
-  '/',
-  '/index.html',
   '/styles.css',
   '/styles/base.css',
   '/styles/components.css',
@@ -14,6 +12,7 @@ const APP_SHELL_URLS = [
   '/styles/responsive.css',
   '/styles/reports.css',
   '/i18n.js',
+  '/js/tab_init.js',
   '/js/state.js',
   '/js/api.js',
   '/js/utils.js',
@@ -174,35 +173,74 @@ async function handleApiNetworkFirst(request) {
   }
 }
 
+function isHtmlShellRequest(request, url) {
+  return (
+    request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname === '/index.html'
+  );
+}
+
 async function handleStaticNetworkFirst(request) {
   const cache = await caches.open(SHELL_CACHE);
+  const url = new URL(request.url);
+  const isHtmlRequest = isHtmlShellRequest(request, url);
 
   try {
     const response = await fetch(request);
-    if (response && response.ok) {
+    const contentType = (response?.headers?.get('Content-Type') || '').toLowerCase();
+    if (response && response.ok && !isHtmlRequest && !contentType.includes('text/html')) {
       cache.put(request, response.clone());
     }
     return response;
   } catch (_err) {
-    const cached = await cache.match(request);
-    if (cached) {
-      return cached;
+    if (!isHtmlRequest) {
+      const cached = await cache.match(request);
+      if (cached) {
+        return cached;
+      }
     }
 
+    const lang = detectRequestLang(request);
     if (request.mode === 'navigate') {
       const fallback = (await cache.match('/index.html')) || (await cache.match('/'));
       if (fallback) {
         return fallback;
       }
+      return new Response(
+        `<!doctype html><html><head><meta charset="utf-8"><title>${OFFLINE_MESSAGES[lang].offlinePlain}</title></head><body><h1>${OFFLINE_MESSAGES[lang].offlinePlain}</h1><p>${OFFLINE_MESSAGES[lang].noCache}</p></body></html>`,
+        {
+          status: 503,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        }
+      );
     }
 
-    const lang = detectRequestLang(request);
     return new Response(OFFLINE_MESSAGES[lang].offlinePlain, {
       status: 503,
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
     });
   }
 }
+
+self.addEventListener('message', (event) => {
+  if (event?.data?.type === 'PURGE_AUTH_CACHES') {
+    event.waitUntil(
+      caches.keys().then((keys) =>
+        Promise.all(
+          keys
+            .filter(
+              (key) =>
+                key.includes('-api-') ||
+                key.startsWith('app-photos-') ||
+                key.startsWith('app-shell-')
+            )
+            .map((key) => caches.delete(key))
+        )
+      )
+    );
+  }
+});
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;

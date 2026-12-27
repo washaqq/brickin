@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime
 import email.utils
+import errno
+import http.client
 from html.parser import HTMLParser
 import ipaddress
 import json
@@ -11,6 +13,8 @@ import math
 import os
 import re
 import socket
+import ssl
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -22,6 +26,7 @@ from typing import Any
 
 import db
 import i18n
+from excel_importer import _check_xml_safe
 
 USER_AGENT = "InventoryApp/1.0 (+https://localhost)"
 BRICKOGNIZE_PREDICT_URL = "https://api.brickognize.com/predict/parts/"
@@ -29,7 +34,16 @@ FRANKFURTER_API_URL = "https://api.frankfurter.app/latest"
 TCMB_API_URL = "https://www.tcmb.gov.tr/kurlar/today.xml"
 TCMB_HISTORICAL_URL_TEMPLATE = "https://www.tcmb.gov.tr/kurlar/{ym}/{dmy}.xml"
 _MAX_TCMB_XML_BYTES = 512 * 1024
+_MAX_FX_JSON_BYTES = 512 * 1024
+_MAX_HTTP_RESPONSE_BYTES = 5 * 1024 * 1024
+_MAX_POST_RESPONSE_BYTES = 1 * 1024 * 1024
+_MAX_WEBHOOK_RESPONSE_BYTES = 64 * 1024
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_STDLIB_URLOPEN = urllib.request.urlopen
+_SENSITIVE_QUERY_PARAM_RE = re.compile(
+    r"(?i)\b(apiKey|userHash|key|api_key|token|secret)=([^&\s'\"#]+)"
+)
 
 RSS_FEEDS: dict[str, tuple[str, str]] = {
     "newelementary": ("New Elementary", "https://follow.it/newelementary/rss"),
@@ -69,13 +83,39 @@ def _resolve_host_ips(hostname: str) -> list[str]:
     return ips
 
 
+def scrub_sensitive_error(err: Exception | str, secrets: tuple[str, ...] = ()) -> str:
+    """Redact API keys, tokens, and sensitive query parameters from error details."""
+    msg = str(err or "Request failed")
+    for sec in secrets:
+        clean = str(sec or "").strip()
+        if not clean:
+            continue
+        for variant in (
+            clean,
+            urllib.parse.quote(clean, safe=""),
+            urllib.parse.quote_plus(clean),
+        ):
+            if variant:
+                msg = msg.replace(variant, "***")
+    msg = _SENSITIVE_QUERY_PARAM_RE.sub(r"\1=***", msg)
+    return msg
+
+
 def _is_blocked_ip(ip_str: str) -> bool:
     try:
         ip_obj = ipaddress.ip_address(str(ip_str).split("%", 1)[0])
     except ValueError:
         return True
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            return _is_blocked_ip(str(ip_obj.ipv4_mapped))
+        if ip_obj.sixtofour is not None and _is_blocked_ip(str(ip_obj.sixtofour)):
+            return True
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NETWORK:
+        return True
     return bool(
-        ip_obj.is_private
+        not ip_obj.is_global
+        or ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_multicast
@@ -84,7 +124,12 @@ def _is_blocked_ip(ip_str: str) -> bool:
     )
 
 
-def validate_rss_url(url: str, lang: str = "en", check_dns: bool = False) -> str:
+def _validate_outbound_url(
+    url: str,
+    lang: str = "en",
+    check_dns: bool = False,
+    allow_private: bool | None = None,
+) -> str:
     cleaned = str(url or "").strip()[:500]
     if not cleaned:
         raise ValueError(i18n.t("errors.invalid_rss_url", lang))
@@ -93,7 +138,10 @@ def validate_rss_url(url: str, lang: str = "en", check_dns: bool = False) -> str
     if scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError(i18n.t("errors.invalid_rss_url", lang))
 
-    if os.environ.get("ALLOW_PRIVATE_RSS") == "1":
+    eff_allow_private = (
+        os.environ.get("ALLOW_PRIVATE_RSS") == "1" if allow_private is None else allow_private
+    )
+    if eff_allow_private:
         return cleaned
 
     host = parsed.hostname.strip().lower().rstrip(".")
@@ -117,22 +165,184 @@ def validate_rss_url(url: str, lang: str = "en", check_dns: bool = False) -> str
     return cleaned
 
 
+def validate_rss_url(url: str, lang: str = "en", check_dns: bool = False) -> str:
+    return _validate_outbound_url(url, lang=lang, check_dns=check_dns, allow_private=None)
+
+
+def _connect_pinned_socket(
+    host: str,
+    port: int,
+    timeout: float | None,
+    source_address: Any,
+    allow_private: bool,
+) -> socket.socket:
+    clean_host = str(host or "").strip().rstrip(".")
+    if not allow_private:
+        low = clean_host.lower()
+        if not low or low == "localhost" or any(low.endswith(s) for s in _BLOCKED_HOST_SUFFIXES):
+            raise ValueError(i18n.t("errors.ssrf_blocked_url", "en"))
+
+    try:
+        ipaddress.ip_address(clean_host)
+        is_literal = True
+    except ValueError:
+        is_literal = False
+
+    if is_literal:
+        if not allow_private and _is_blocked_ip(clean_host):
+            raise ValueError(i18n.t("errors.ssrf_blocked_url", "en"))
+        candidates = [clean_host]
+    else:
+        candidates = _resolve_host_ips(clean_host)
+        if not candidates:
+            raise OSError(f"Failed to resolve host: {clean_host}")
+        if not allow_private and any(_is_blocked_ip(ip) for ip in candidates):
+            raise ValueError(i18n.t("errors.ssrf_blocked_url", "en"))
+
+    last_err: OSError | None = None
+    for ip in candidates:
+        try:
+            return socket.create_connection((ip, port), timeout, source_address)
+        except OSError as exc:
+            last_err = exc
+    assert last_err is not None
+    raise last_err
+
+
+def _set_tcp_nodelay(sock: socket.socket) -> None:
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError as exc:
+        if exc.errno != errno.ENOPROTOOPT:
+            raise
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    _allow_private: bool = False
+
+    def connect(self) -> None:
+        sys.audit("http.client.connect", self, self.host, self.port)
+        self.sock = _connect_pinned_socket(
+            self.host, self.port, self.timeout, self.source_address, self._allow_private
+        )
+        _set_tcp_nodelay(self.sock)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedPrivateHTTPConnection(_PinnedHTTPConnection):
+    _allow_private: bool = True
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    _allow_private: bool = False
+
+    def connect(self) -> None:
+        sys.audit("http.client.connect", self, self.host, self.port)
+        self.sock = _connect_pinned_socket(
+            self.host, self.port, self.timeout, self.source_address, self._allow_private
+        )
+        _set_tcp_nodelay(self.sock)
+        if self._tunnel_host:
+            self._tunnel()
+        server_hostname = self._tunnel_host if self._tunnel_host else self.host
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=server_hostname)
+
+
+class _PinnedPrivateHTTPSConnection(_PinnedHTTPSConnection):
+    _allow_private: bool = True
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, allow_private: bool = False) -> None:
+        super().__init__()
+        self._allow_private = allow_private
+
+    def http_open(self, req: Any) -> Any:
+        conn_cls = _PinnedPrivateHTTPConnection if self._allow_private else _PinnedHTTPConnection
+        return self.do_open(conn_cls, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, allow_private: bool = False) -> None:
+        super().__init__(context=ssl.create_default_context())
+        self._allow_private = allow_private
+
+    def https_open(self, req: Any) -> Any:
+        conn_cls = _PinnedPrivateHTTPSConnection if self._allow_private else _PinnedHTTPSConnection
+        return self.do_open(conn_cls, req, context=self._context)
+
+
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allow_private: bool | None = None) -> None:
+        super().__init__()
+        self._allow_private = allow_private
+
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        validate_rss_url(newurl, check_dns=True)
+        _validate_outbound_url(newurl, check_dns=True, allow_private=self._allow_private)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _http_get(url: str, headers: dict[str, str] | None = None, timeout: float = 8.0) -> bytes:
-    """Perform an HTTP GET request using stdlib urllib with SSRF validation (mockable in tests)."""
+def _read_bounded(resp: Any, max_bytes: int) -> bytes:
+    data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Response payload exceeds maximum allowed size ({max_bytes} bytes)")
+    return data
+
+
+def _safe_urlopen(
+    req: urllib.request.Request,
+    *,
+    timeout: float,
+    max_bytes: int,
+    allow_private: bool | None = None,
+) -> tuple[int, bytes]:
+    is_mocked = urllib.request.urlopen is not _STDLIB_URLOPEN
+    _validate_outbound_url(
+        req.full_url,
+        check_dns=not is_mocked,
+        allow_private=allow_private,
+    )
+    if is_mocked:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(
+                getattr(resp, "status", None)
+                or (resp.getcode() if hasattr(resp, "getcode") else 200)
+                or 200
+            )
+            return status, _read_bounded(resp, max_bytes)
+
+    eff_allow_private = (
+        os.environ.get("ALLOW_PRIVATE_RSS") == "1" if allow_private is None else allow_private
+    )
+    opener = urllib.request.build_opener(
+        _PinnedHTTPHandler(allow_private=eff_allow_private),
+        _PinnedHTTPSHandler(allow_private=eff_allow_private),
+        _SafeRedirectHandler(allow_private=allow_private),
+    )
+    with opener.open(req, timeout=timeout) as resp:
+        status = int(
+            getattr(resp, "status", None)
+            or (resp.getcode() if hasattr(resp, "getcode") else 200)
+            or 200
+        )
+        return status, _read_bounded(resp, max_bytes)
+
+
+def _http_get(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: float = 8.0,
+    max_bytes: int = _MAX_HTTP_RESPONSE_BYTES,
+) -> bytes:
+    """Perform an HTTP GET request using stdlib urllib with SSRF validation and IP pinning."""
     safe_url = validate_rss_url(url, check_dns=True)
     req_headers = {"User-Agent": USER_AGENT}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(safe_url, headers=req_headers, method="GET")
-    opener = urllib.request.build_opener(_SafeRedirectHandler)
-    with opener.open(req, timeout=timeout) as resp:
-        return resp.read()
+    _, data = _safe_urlopen(req, timeout=timeout, max_bytes=max_bytes, allow_private=None)
+    return data
 
 
 def _http_post_multipart(
@@ -143,8 +353,9 @@ def _http_post_multipart(
     data_bytes: bytes,
     headers: dict[str, str] | None = None,
     timeout: float = 15.0,
+    max_bytes: int = _MAX_POST_RESPONSE_BYTES,
 ) -> bytes:
-    """Perform an HTTP POST multipart/form-data upload via stdlib urllib with SSRF validation."""
+    """Perform an HTTP POST multipart/form-data upload via stdlib urllib with SSRF validation and IP pinning."""
     safe_url = validate_rss_url(url, check_dns=True)
     boundary = f"----BrickInventory{uuid.uuid4().hex}"
     safe_filename = re.sub(r'[\r\n"\\]+', "_", filename or "image.jpg")
@@ -165,9 +376,8 @@ def _http_post_multipart(
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(safe_url, data=payload, headers=req_headers, method="POST")
-    opener = urllib.request.build_opener(_SafeRedirectHandler)
-    with opener.open(req, timeout=timeout) as resp:
-        return resp.read()
+    _, data = _safe_urlopen(req, timeout=timeout, max_bytes=max_bytes, allow_private=None)
+    return data
 
 
 def recognize_part_with_brickognize(
@@ -196,7 +406,7 @@ def recognize_part_with_brickognize(
         ) from exc
     except Exception as exc:
         raise RuntimeError(
-            i18n.t("errors.external_request_failed", lang, detail=str(exc))
+            i18n.t("errors.external_request_failed", lang, detail=scrub_sensitive_error(exc))
         ) from exc
 
     raw_items = payload.get("items") if isinstance(payload, dict) else None
@@ -295,7 +505,7 @@ def lookup_external_catalog(
             data: dict[str, Any] | None = None
             last_err: Exception | None = None
             for cand in candidates:
-                url = f"https://rebrickable.com/api/v3/lego/sets/{urllib.parse.quote(cand)}/"
+                url = f"https://rebrickable.com/api/v3/lego/sets/{urllib.parse.quote(cand, safe='')}/"
                 try:
                     raw = _http_get(url, headers=headers, timeout=8.0)
                     data = json.loads(raw.decode("utf-8"))
@@ -309,7 +519,11 @@ def lookup_external_catalog(
                     ) from exc
                 except Exception as exc:
                     raise RuntimeError(
-                        i18n.t("errors.external_request_failed", lang, detail=str(exc))
+                        i18n.t(
+                            "errors.external_request_failed",
+                            lang,
+                            detail=scrub_sensitive_error(exc, (api_key,)),
+                        )
                     ) from exc
             if data is None:
                 raise LookupError(i18n.t("errors.external_not_found", lang)) from last_err
@@ -325,7 +539,7 @@ def lookup_external_catalog(
                 "external_url": str(data.get("set_url") or ""),
             }
         else:
-            url = f"https://rebrickable.com/api/v3/lego/parts/{urllib.parse.quote(clean_code)}/"
+            url = f"https://rebrickable.com/api/v3/lego/parts/{urllib.parse.quote(clean_code, safe='')}/"
             try:
                 raw = _http_get(url, headers=headers, timeout=8.0)
                 data = json.loads(raw.decode("utf-8"))
@@ -337,7 +551,11 @@ def lookup_external_catalog(
                 ) from exc
             except Exception as exc:
                 raise RuntimeError(
-                    i18n.t("errors.external_request_failed", lang, detail=str(exc))
+                    i18n.t(
+                        "errors.external_request_failed",
+                        lang,
+                        detail=scrub_sensitive_error(exc, (api_key,)),
+                    )
                 ) from exc
             return {
                 "provider": "rebrickable",
@@ -367,7 +585,11 @@ def lookup_external_catalog(
         ) from exc
     except Exception as exc:
         raise RuntimeError(
-            i18n.t("errors.external_request_failed", lang, detail=str(exc))
+            i18n.t(
+                "errors.external_request_failed",
+                lang,
+                detail=scrub_sensitive_error(exc, (api_key,)),
+            )
         ) from exc
 
     sets_list = payload.get("sets") if isinstance(payload, dict) else None
@@ -458,6 +680,7 @@ def _parse_pub_date(raw_date: str) -> tuple[float, str]:
 
 def _parse_feed_xml(source_id: str, source_name: str, raw: bytes) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
+    _check_xml_safe(raw)
     root = ET.fromstring(raw)
 
     # RSS 2.0 <item>
@@ -574,7 +797,13 @@ def fetch_rss_news(
             raw = _http_get(furl, timeout=8.0)
             try:
                 parsed = _parse_feed_xml(fid, fname, raw)
-            except ET.ParseError:
+            except (ET.ParseError, ValueError) as parse_exc:
+                is_html_doc = isinstance(parse_exc, ET.ParseError) or (
+                    b"<!doctype html" in raw[:512].lower()
+                    and b"<!entity" not in raw.lower()
+                )
+                if not is_html_doc:
+                    raise
                 discovered = _discover_feed_url_from_html(furl, raw)
                 if not discovered or discovered == furl:
                     raise
@@ -639,6 +868,7 @@ def parse_tcmb_xml_rates(xml_bytes: bytes, base_currency: str = "USD") -> dict[s
     if base not in db.VALID_ISO_CURRENCIES:
         raise ValueError(f"Unsupported currency: {base or '<empty>'}")
     try:
+        _check_xml_safe(bytes(xml_bytes))
         root = ET.fromstring(bytes(xml_bytes))
     except ET.ParseError as exc:
         raise ValueError(f"Invalid TCMB XML response: {exc}") from exc
@@ -691,8 +921,9 @@ def fetch_tcmb_exchange_rates(
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read(_MAX_TCMB_XML_BYTES + 1)
+        _, raw = _safe_urlopen(
+            req, timeout=timeout, max_bytes=_MAX_TCMB_XML_BYTES, allow_private=False
+        )
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Exchange rate HTTP error: {exc.code}") from exc
     except urllib.error.URLError as exc:
@@ -723,8 +954,9 @@ def fetch_exchange_rates(
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
+        _, raw = _safe_urlopen(
+            req, timeout=timeout, max_bytes=_MAX_FX_JSON_BYTES, allow_private=False
+        )
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Exchange rate HTTP error: {exc.code}") from exc
     except urllib.error.URLError as exc:
@@ -787,8 +1019,9 @@ def fetch_frankfurter_historical_rates(
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
+        _, raw = _safe_urlopen(
+            req, timeout=timeout, max_bytes=_MAX_FX_JSON_BYTES, allow_private=False
+        )
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Exchange rate HTTP error: {exc.code}") from exc
     except urllib.error.URLError as exc:
@@ -847,8 +1080,9 @@ def fetch_tcmb_historical_rates(
             method="GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read(_MAX_TCMB_XML_BYTES + 1)
+            _, raw = _safe_urlopen(
+                req, timeout=timeout, max_bytes=_MAX_TCMB_XML_BYTES, allow_private=False
+            )
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 last_404 = exc
@@ -962,11 +1196,16 @@ def send_discord_webhook(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status = int(getattr(resp, "status", None) or resp.getcode() or 200)
-            return {"ok": True, "channel": "discord", "status": status}
+        status, _ = _safe_urlopen(
+            req, timeout=timeout, max_bytes=_MAX_WEBHOOK_RESPONSE_BYTES, allow_private=False
+        )
+        return {"ok": True, "channel": "discord", "status": status}
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Discord HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            scrub_sensitive_error(f"Discord network error: {exc.reason}", (safe_url,))
+        ) from exc
 
 
 def send_telegram_message(
@@ -998,11 +1237,16 @@ def send_telegram_message(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status = int(getattr(resp, "status", None) or resp.getcode() or 200)
-            return {"ok": True, "channel": "telegram", "status": status}
+        status, _ = _safe_urlopen(
+            req, timeout=timeout, max_bytes=_MAX_WEBHOOK_RESPONSE_BYTES, allow_private=False
+        )
+        return {"ok": True, "channel": "telegram", "status": status}
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Telegram HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            scrub_sensitive_error(f"Telegram network error: {exc.reason}", (clean_token,))
+        ) from exc
 
 
 def dispatch_warehouse_notification(

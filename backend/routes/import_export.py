@@ -15,7 +15,14 @@ import excel_importer
 import i18n
 import integrations
 from backend import importers, ldraw
-from backend.http_utils import ForbiddenError, RouteResult, _csv_response, bytes_result, json_result
+from backend.http_utils import (
+    ForbiddenError,
+    PayloadTooLargeError,
+    RouteResult,
+    _csv_response,
+    bytes_result,
+    json_result,
+)
 from backend.routes.auth_warehouses import require_ctx_access
 
 
@@ -172,18 +179,35 @@ def handle(
     if method == "POST" and path == "/api/import/xlsx":
         require_ctx_access(resolved_ctx, lang)
         db.require_permission(resolved_ctx, "import_data", lang=lang)
-        b64 = body.get("data") or ""
-        if not b64:
+        raw_data = body.get("data")
+        if not isinstance(raw_data, str) or not raw_data.strip():
             raise ValueError(i18n.t("errors.xlsx_data_missing", lang))
+        b64 = raw_data.strip()
         if "," in b64:
             b64 = b64.split(",", 1)[1]
+        max_b64_len = ((excel_importer.MAX_XLSX_BYTES * 4) // 3) + 4
+        if len(b64) > max_b64_len * 2:
+            raise PayloadTooLargeError(i18n.t("errors.payload_too_large", lang))
+        b64_compact = "".join(b64.split())
+        if not b64_compact:
+            raise ValueError(i18n.t("errors.xlsx_data_missing", lang))
+        if len(b64_compact) > max_b64_len:
+            raise PayloadTooLargeError(i18n.t("errors.payload_too_large", lang))
         try:
-            xlsx_bytes = base64.b64decode(b64, validate=True)
+            xlsx_bytes = base64.b64decode(b64_compact, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise ValueError(i18n.t("errors.invalid_base64", lang)) from exc
+        if len(xlsx_bytes) > excel_importer.MAX_XLSX_BYTES:
+            raise PayloadTooLargeError(i18n.t("errors.payload_too_large", lang))
         replace = bool(body.get("replace", True))
+        can_view_prices = bool(resolved_ctx.permissions.get("view_prices_invoices", False))
         counts = excel_importer.import_xlsx_into_db(
-            conn, xlsx_bytes, replace=replace, lang=lang, warehouse_id=wid
+            conn,
+            xlsx_bytes,
+            replace=replace,
+            lang=lang,
+            warehouse_id=wid,
+            can_view_prices=can_view_prices,
         )
         return json_result(HTTPStatus.OK, {"imported": counts})
 
@@ -196,10 +220,12 @@ def handle(
         b64 = raw_data.strip()
         if "," in b64:
             b64 = b64.split(",", 1)[1]
+        max_b64_len = ((importers.MAX_IMPORT_BYTES * 4) // 3) + 4
+        if len(b64) > max_b64_len * 2:
+            raise ValueError(i18n.t("errors.import_file_too_large", lang))
         b64_compact = "".join(b64.split())
         if not b64_compact:
             raise ValueError(i18n.t("errors.invalid_base64", lang))
-        max_b64_len = (importers.MAX_IMPORT_BYTES * 4 // 3) + 16
         if len(b64_compact) > max_b64_len:
             raise ValueError(i18n.t("errors.import_file_too_large", lang))
         try:
@@ -219,6 +245,7 @@ def handle(
         strategy = str(body.get("strategy") or "skip").strip().lower()
         if strategy not in importers.VALID_STRATEGIES:
             raise ValueError(i18n.t("errors.invalid_import_strategy", lang))
+        can_view_prices = bool(resolved_ctx.permissions.get("view_prices_invoices", False))
 
         if mode == "preview":
             result = importers.preview_external_import(
@@ -228,6 +255,7 @@ def handle(
                 filename=filename,
                 warehouse_id=wid,
                 lang=lang,
+                can_view_prices=can_view_prices,
             )
             return json_result(HTTPStatus.OK, result)
 
@@ -239,6 +267,7 @@ def handle(
             strategy=strategy,
             warehouse_id=wid,
             lang=lang,
+            can_view_prices=can_view_prices,
         )
         return json_result(HTTPStatus.OK, result)
 
@@ -250,10 +279,12 @@ def handle(
         b64 = raw_data.strip()
         if "," in b64:
             b64 = b64.split(",", 1)[1]
+        max_b64_len = ((ldraw.MAX_LDRAW_BYTES * 4) // 3) + 4
+        if len(b64) > max_b64_len * 2:
+            raise ValueError(i18n.t("errors.ldraw_file_too_large", lang))
         b64_compact = "".join(b64.split())
         if not b64_compact:
             raise ValueError(i18n.t("errors.invalid_base64", lang))
-        max_b64_len = (ldraw.MAX_LDRAW_BYTES * 4 // 3) + 16
         if len(b64_compact) > max_b64_len:
             raise ValueError(i18n.t("errors.ldraw_file_too_large", lang))
         try:

@@ -715,6 +715,20 @@ def _existing_parts_map(conn: sqlite3.Connection, warehouse_id: int) -> dict[tup
     }
 
 
+def _mask_import_prices(
+    sets: list[dict[str, Any]],
+    parts: list[dict[str, Any]],
+) -> None:
+    """Strip price and valuation fields from normalized import records when price viewing is forbidden."""
+    for item in sets:
+        item["purchase_price"] = None
+        item["current_value"] = None
+        item["currency"] = "USD"
+    for item in parts:
+        item["purchase_price"] = None
+        item["currency"] = "USD"
+
+
 def preview_external_import(
     conn: sqlite3.Connection,
     raw_bytes: bytes,
@@ -722,12 +736,15 @@ def preview_external_import(
     filename: str = "",
     warehouse_id: int = DEFAULT_WAREHOUSE_ID,
     lang: str = "en",
+    can_view_prices: bool = True,
 ) -> dict[str, Any]:
     """Read-only preview of an external import against existing warehouse inventory."""
     wid = int(warehouse_id)
     parsed = parse_external_import(raw_bytes, source=source, filename=filename, lang=lang)
     sets: list[dict[str, Any]] = parsed["sets"]
     parts: list[dict[str, Any]] = parsed["parts"]
+    if not can_view_prices:
+        _mask_import_prices(sets, parts)
 
     existing_sets = _existing_sets_map(conn, wid)
     existing_parts = _existing_parts_map(conn, wid)
@@ -797,6 +814,7 @@ def commit_external_import(
     strategy: str = "skip",
     warehouse_id: int = DEFAULT_WAREHOUSE_ID,
     lang: str = "en",
+    can_view_prices: bool = True,
 ) -> dict[str, Any]:
     """Atomically import normalized external sets/parts into the target warehouse."""
     norm_strategy = (strategy or "skip").strip().lower()
@@ -807,6 +825,8 @@ def commit_external_import(
     parsed = parse_external_import(raw_bytes, source=source, filename=filename, lang=lang)
     sets: list[dict[str, Any]] = parsed["sets"]
     parts: list[dict[str, Any]] = parsed["parts"]
+    if not can_view_prices:
+        _mask_import_prices(sets, parts)
 
     sets_added = 0
     sets_updated = 0

@@ -16,7 +16,7 @@
 - **WAL Modlu SQLite**: Write-Ahead Logging (`WAL`), çevrimiçi yedekleme ve atomik geri yükleme doğrulaması sunan tek dosyalı yerel veri depolama (varsayılan: `inventory.db`).
 - **İki Dilli Arayüz ve Dışa Aktarma (EN / TR)**: Eksiksiz İngilizce ve Türkçe arayüz, seçilebilir varsayılan dil, formül enjeksiyonuna karşı korumalı yerelleştirilmiş CSV dışa aktarma dosyaları ve yerelleştirilmiş Excel (`.xlsx`) şablonları.
 - **Çoklu Depo ve Rol Tabanlı Erişim (RBAC)**: **Tek Kullanıcılı** yerel mod ile depo bazlı rollere (`owner`, `editor`, `viewer`) ve özelleştirilebilir yetki matrisine sahip **Çok Kullanıcılı** mod arasında sorunsuz geçiş.
-- **Progressive Web App (PWA)**: `public/sw.js` (`app-shell-v54`) üzerinden çevrimdışı okuma önbelleği sunan kurulabilir web uygulaması.
+- **Progressive Web App (PWA)**: `public/sw.js` (`app-shell-v55`) üzerinden çevrimdışı okuma önbelleği sunan kurulabilir web uygulaması.
 
 ---
 
@@ -48,7 +48,7 @@
 | **Arka Uç (Backend)** | Python 3.10+ stdlib | `server.py` içinde `ThreadingHTTPServer`, ön yükleme (SSR) HTML üretimi (`backend/html_ssr.py`), modüler rotalar (`backend/routes/`) ve veri erişim katmanı (`backend/repos/`). |
 | **Veritabanı** | SQLite (`sqlite3`) | WAL modu, otomatik şema başlatma ve şema migrasyonları (`backend/db_core.py`), çevrimiçi yedekleme/geri yükleme (`scripts/backup_sqlite.py`). |
 | **Ön Yüz (Frontend)** | Vanilla JS (ES Modülleri) & CSS | `public/js/` altında derleme gerektirmeyen modüler JS, `public/styles/` altında modüler CSS, iki dilli `public/i18n.js` ve dil dosyaları (`public/locales/{en,tr}.json`). |
-| **PWA** | Service Worker | Arayüz önbelleklemesi ve çevrimdışı okuma desteği için `public/sw.js` (`app-shell-v54`). |
+| **PWA** | Service Worker | Arayüz önbelleklemesi ve çevrimdışı okuma desteği için `public/sw.js` (`app-shell-v55`). |
 | **Docker** | `python:3.13-slim` | Root olmayan `appuser`, kalıcı `/data` birimi, yerleşik `/api/health` sağlık kontrolü. |
 | **Testler (İsteğe Bağlı JS)** | Node.js v18+ | Yalnızca `python scripts/run_tests.py --js` ile `node --check` ve `tests/test_i18n_frontend.mjs` testlerini çalıştırmak için gereklidir. |
 

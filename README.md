@@ -16,7 +16,7 @@
 - **SQLite with WAL Mode**: Single-file local persistence (`inventory.db` by default) using SQLite Write-Ahead Logging (`WAL`), online backups, and atomic restore validation.
 - **Bilingual UI & Exports (EN / TR)**: Full English and Turkish interface, configurable primary default language, localized CSV exports (formula-safe), and localized Excel (`.xlsx`) templates.
 - **Multi-Warehouse & RBAC**: Switch seamlessly between **Single-User** local mode and **Multi-User** mode with warehouse-scoped roles (`owner`, `editor`, `viewer`) and a configurable permission matrix.
-- **Progressive Web App (PWA)**: Installable web app with offline read caching via `public/sw.js` (`app-shell-v54`).
+- **Progressive Web App (PWA)**: Installable web app with offline read caching via `public/sw.js` (`app-shell-v55`).
 
 ---
 
@@ -48,7 +48,7 @@
 | **Backend** | Python 3.10+ stdlib | `ThreadingHTTPServer` in `server.py`, SSR HTML hydration (`backend/html_ssr.py`), modular routes (`backend/routes/`) and repositories (`backend/repos/`). |
 | **Database** | SQLite (`sqlite3`) | WAL mode, automatic schema initialization & migrations (`backend/db_core.py`), online backup/restore (`scripts/backup_sqlite.py`). |
 | **Frontend** | Vanilla JS (ES Modules) & CSS | Zero-build modular JS under `public/js/` and modular CSS under `public/styles/`, bilingual `public/i18n.js` + `public/locales/{en,tr}.json`. |
-| **PWA** | Service Worker | `public/sw.js` (`app-shell-v54`) for app-shell precaching and offline read fallback. |
+| **PWA** | Service Worker | `public/sw.js` (`app-shell-v55`) for app-shell precaching and offline read fallback. |
 | **Docker** | `python:3.13-slim` | Non-root `appuser`, persistent `/data` volume, built-in `/api/health` healthcheck. |
 | **Testing (Optional JS)** | Node.js v18+ | Required only for running `node --check` and `tests/test_i18n_frontend.mjs` via `python scripts/run_tests.py --js`. |
 

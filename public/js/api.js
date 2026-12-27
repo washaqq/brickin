@@ -9,10 +9,27 @@ export function registerRefreshHandlers(handlers) {
 }
 
 export async function clearApiCache() {
+  if (typeof navigator !== "undefined" && navigator.serviceWorker?.controller) {
+    try {
+      navigator.serviceWorker.controller.postMessage({ type: "PURGE_AUTH_CACHES" });
+    } catch (_err) {
+      // Ignore postMessage failures.
+    }
+  }
   if (typeof caches === "undefined" || typeof caches.keys !== "function") return;
   try {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k.includes("-api-")).map((k) => caches.delete(k)));
+    await Promise.all(
+      keys
+        .filter(
+          (k) =>
+            k.includes("-api-") ||
+            k === "app-photos-v1" ||
+            k.startsWith("app-photos-") ||
+            k.startsWith("app-shell-")
+        )
+        .map((k) => caches.delete(k))
+    );
   } catch (_err) {
     // Ignore cache clear failures.
   }
@@ -37,6 +54,7 @@ export async function api(url, options = {}) {
       !String(url).startsWith("/api/auth/register") &&
       !String(url).startsWith("/api/auth/status")
     ) {
+      await clearApiCache();
       try {
         const authRes = await fetch("/api/auth/status", {
           headers: { "Accept-Language": currentLang() },

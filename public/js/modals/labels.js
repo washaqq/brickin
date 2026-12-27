@@ -462,7 +462,7 @@ export function openLabelStudio({ scope = "parts", itemIds = null, preselectId =
           : (item.category ? tVal(item.category) : "");
         const qtyHtml = job.fields.qty
           ? (normScope === "sets"
-              ? `<div class="print-label-meta">${esc(t("sets.field_recorded_parts"))}: <strong>${esc(item.recorded_part_count)} / ${item.catalog_part_count ?? "-"}</strong></div>`
+              ? `<div class="print-label-meta">${esc(t("sets.field_recorded_parts"))}: <strong>${esc(item.recorded_part_count)} / ${esc(item.catalog_part_count ?? "-")}</strong></div>`
               : `<div class="print-label-meta">${esc(t("common.qty"))}: <strong>${esc(item.quantity)} ${esc(t("common.pcs_suffix"))}</strong></div>`)
           : "";
         const subLines = [
@@ -501,7 +501,7 @@ export function openLabelStudio({ scope = "parts", itemIds = null, preselectId =
 
     let pagesCount = cards.length;
     if (tpl.paper_mode === "roll") {
-      const rollStyle = `--page-w:${tpl.label_width_mm}mm;--page-h:${tpl.label_height_mm}mm;--pad-t:${tpl.margin_top_mm}mm;--pad-l:${tpl.margin_left_mm}mm;--lbl-w:${tpl.label_width_mm}mm;--lbl-h:${tpl.label_height_mm}mm;--lbl-font:${tpl.font_size_pt}pt;--qr-mm:${tpl.qr_size_mm}mm;`;
+      const rollStyle = `--page-w:${Number(tpl.label_width_mm) || 0}mm;--page-h:${Number(tpl.label_height_mm) || 0}mm;--pad-t:${Number(tpl.margin_top_mm) || 0}mm;--pad-l:${Number(tpl.margin_left_mm) || 0}mm;--lbl-w:${Number(tpl.label_width_mm) || 0}mm;--lbl-h:${Number(tpl.label_height_mm) || 0}mm;--lbl-font:${Number(tpl.font_size_pt) || 0}pt;--qr-mm:${Number(tpl.qr_size_mm) || 0}mm;`;
       stageEl.innerHTML = cards.map((card) => `<div class="print-roll-page" style="${rollStyle}">${card}</div>`).join("");
     } else {
       const cols = Math.max(1, Number(tpl.columns) || 3);
@@ -518,7 +518,7 @@ export function openLabelStudio({ scope = "parts", itemIds = null, preselectId =
         pages.push(allCells.slice(i, i + perPage));
       }
       pagesCount = pages.length;
-      const sheetStyle = `--page-w:${tpl.page_width_mm}mm;--page-h:${tpl.page_height_mm}mm;--pad-t:${tpl.margin_top_mm}mm;--pad-l:${tpl.margin_left_mm}mm;--cols:${cols};--lbl-w:${tpl.label_width_mm}mm;--lbl-h:${tpl.label_height_mm}mm;--gap-x:${tpl.gap_x_mm}mm;--gap-y:${tpl.gap_y_mm}mm;--lbl-font:${tpl.font_size_pt}pt;--qr-mm:${tpl.qr_size_mm}mm;`;
+      const sheetStyle = `--page-w:${Number(tpl.page_width_mm) || 0}mm;--page-h:${Number(tpl.page_height_mm) || 0}mm;--pad-t:${Number(tpl.margin_top_mm) || 0}mm;--pad-l:${Number(tpl.margin_left_mm) || 0}mm;--cols:${cols};--lbl-w:${Number(tpl.label_width_mm) || 0}mm;--lbl-h:${Number(tpl.label_height_mm) || 0}mm;--gap-x:${Number(tpl.gap_x_mm) || 0}mm;--gap-y:${Number(tpl.gap_y_mm) || 0}mm;--lbl-font:${Number(tpl.font_size_pt) || 0}pt;--qr-mm:${Number(tpl.qr_size_mm) || 0}mm;`;
       stageEl.innerHTML = pages
         .map((cells) => `<div class="print-sheet-page" style="${sheetStyle}">${cells.join("")}</div>`)
         .join("");

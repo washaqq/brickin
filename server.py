@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import binascii
 import json
+import logging
 import os
 import re
 import secrets
@@ -24,16 +25,25 @@ import db
 import i18n
 from backend.html_ssr import hydrate_index_html
 from backend.http_utils import (
+    HSTS_HEADER,
     MAX_BODY_BYTES,
     MAX_PHOTO_BYTES,
+    SECURITY_HEADERS,
     AuthRequiredError,
     ForbiddenError,
     PayloadTooLargeError,
     RouteResult,
     bytes_result,
+    create_auth_rate_limiter,
+    is_https_request,
+    is_loopback_address,
+    is_same_origin_url,
+    reset_auth_rate_limits,
     resolve_static_file,
 )
 from backend.routes import dispatch_api
+
+logger = logging.getLogger("brickcraft.server")
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DB_PATH = BASE_DIR / "inventory.db"
@@ -126,6 +136,7 @@ class AppConfig:
             else bool(allow_db_rename)
         )
         self._db_lock = threading.Lock()
+        self.rate_limiter = create_auth_rate_limiter()
 
 
 def finalize_first_setup_db(config: AppConfig, raw_db_name: str | None) -> str:
@@ -288,6 +299,16 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
                 else:
                     self.send_header(k, str(v))
 
+        def _send_security_headers(
+            self, extra_headers: dict[str, str | list[str]] | None = None
+        ) -> None:
+            existing = {k.lower() for k in (extra_headers or {})}
+            for hdr_name, hdr_val in SECURITY_HEADERS:
+                if hdr_name.lower() not in existing:
+                    self.send_header(hdr_name, hdr_val)
+            if HSTS_HEADER[0].lower() not in existing and is_https_request(self):
+                self.send_header(HSTS_HEADER[0], HSTS_HEADER[1])
+
         def _send_json(
             self,
             status: int,
@@ -299,6 +320,7 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self._send_security_headers(extra_headers)
             self._emit_extra_headers(extra_headers)
             self.end_headers()
             self.wfile.write(body)
@@ -316,6 +338,7 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(body)))
             if filename:
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self._send_security_headers(extra_headers)
             self._emit_extra_headers(extra_headers)
             self.end_headers()
             self.wfile.write(body)
@@ -328,13 +351,13 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
             else:
                 self._send_json(res.status, res.json_body, extra_headers=res.extra_headers)
 
-        def _read_json_body(self, lang: str = i18n.DEFAULT_LANG) -> dict[str, Any]:
+        def _parse_content_length(self, lang: str = i18n.DEFAULT_LANG) -> int:
             cl_header = self.headers.get("Content-Length")
             if cl_header is None:
-                return {}
+                return 0
             cl_str = cl_header.strip()
             if not cl_str:
-                return {}
+                return 0
             try:
                 length = int(cl_str)
             except ValueError as exc:
@@ -343,6 +366,10 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
                 raise ValueError(i18n.t("errors.invalid_content_length", lang))
             if length > MAX_BODY_BYTES:
                 raise PayloadTooLargeError(i18n.t("errors.payload_too_large", lang))
+            return length
+
+        def _read_json_body(self, lang: str = i18n.DEFAULT_LANG) -> dict[str, Any]:
+            length = self._parse_content_length(lang=lang)
             if length == 0:
                 return {}
             raw = self.rfile.read(length)
@@ -373,6 +400,7 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))
                     self.send_header("Cache-Control", "no-store")
+                    self._send_security_headers()
                     self.end_headers()
                 else:
                     self._send_json(status, payload)
@@ -508,7 +536,83 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
                 return
 
             try:
-                body = self._read_json_body(lang=lang) if method in ("POST", "PUT") else {}
+                if method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith("/api/"):
+                    origin = self.headers.get("Origin")
+                    referer = self.headers.get("Referer")
+                    host_hdr = self.headers.get("Host")
+                    req_https = is_https_request(self)
+                    if origin is not None:
+                        if not is_same_origin_url(origin, host_hdr, is_https=req_https):
+                            self._send_json(
+                                HTTPStatus.FORBIDDEN,
+                                {"error": i18n.t("errors.forbidden", lang)},
+                            )
+                            return
+                    elif referer is not None:
+                        if not is_same_origin_url(referer, host_hdr, is_https=req_https):
+                            self._send_json(
+                                HTTPStatus.FORBIDDEN,
+                                {"error": i18n.t("errors.forbidden", lang)},
+                            )
+                            return
+
+                    content_length = self._parse_content_length(lang=lang)
+                    te_hdr = (self.headers.get("Transfer-Encoding") or "").strip()
+                    if content_length > 0 or bool(te_hdr):
+                        ct_hdr = self.headers.get("Content-Type") or ""
+                        media_type = ct_hdr.split(";", 1)[0].strip().lower()
+                        if media_type != "application/json":
+                            ct_msg = (
+                                "Content-Type application/json olmalıdır."
+                                if str(lang).lower().startswith("tr")
+                                else "Content-Type must be application/json."
+                            )
+                            self._send_json(
+                                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                                {"error": ct_msg},
+                            )
+                            return
+
+                body = (
+                    self._read_json_body(lang=lang)
+                    if method in ("POST", "PUT", "PATCH")
+                    else {}
+                )
+
+                rate_action: str | None = None
+                if method == "POST" and path == "/api/auth/login":
+                    rate_action = "login"
+                elif method == "POST" and path == "/api/auth/register":
+                    rate_action = "register"
+                elif (
+                    method == "PUT"
+                    and path == "/api/auth/profile"
+                    and body.get("new_password") not in (None, "")
+                ):
+                    rate_action = "password_change"
+
+                if rate_action is not None:
+                    client_ip = (
+                        str(self.client_address[0])
+                        if self.client_address
+                        else "unknown"
+                    )
+                    allowed, retry_after = config.rate_limiter.check_and_record(
+                        (rate_action, client_ip)
+                    )
+                    if not allowed:
+                        rate_msg = (
+                            "Çok fazla kimlik doğrulama denemesi. Lütfen daha sonra tekrar deneyin."
+                            if str(lang).lower().startswith("tr")
+                            else "Too many authentication attempts. Please try again later."
+                        )
+                        self._send_json(
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            {"error": rate_msg},
+                            extra_headers={"Retry-After": str(retry_after)},
+                        )
+                        return
+
                 is_first_setup = False
                 raw_db_name: str | None = None
                 with db.connection_scope(config.db_path) as conn:
@@ -517,6 +621,10 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
                         session_token=session_token,
                         warehouse_cookie=warehouse_cookie,
                     )
+                    ctx.is_loopback = is_loopback_address(
+                        self.client_address[0] if self.client_address else None
+                    )
+                    ctx.is_secure = is_https_request(self)
                     if method == "POST" and path in _FIRST_SETUP_PATHS and ctx.needs_setup:
                         is_first_setup = True
                         raw_db_name = body.get("db_name")
@@ -561,19 +669,17 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
             except LookupError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except sqlite3.IntegrityError as exc:
-                self._send_json(
-                    HTTPStatus.CONFLICT,
-                    {"error": i18n.t("errors.record_conflict", lang, detail=str(exc))},
-                )
+                logger.warning("Integrity error on %s %s: %s", method, path, exc)
+                safe_conflict = i18n.t("errors.record_conflict", lang, detail="").rstrip(": ").strip()
+                self._send_json(HTTPStatus.CONFLICT, {"error": safe_conflict})
             except PayloadTooLargeError as exc:
                 self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": str(exc)})
             except (ValueError, binascii.Error) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
-                self._send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"error": i18n.t("errors.internal_error", lang, detail=str(exc))},
-                )
+                logger.exception("Unhandled error on %s %s: %s", method, path, exc)
+                safe_internal = i18n.t("errors.internal_error", lang, detail="").rstrip(": ").strip()
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": safe_internal})
 
         def do_HEAD(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -591,6 +697,9 @@ def make_handler(config: AppConfig) -> type[BaseHTTPRequestHandler]:
 
         def do_PUT(self) -> None:
             self._handle_request("PUT")
+
+        def do_PATCH(self) -> None:
+            self._handle_request("PATCH")
 
         def do_DELETE(self) -> None:
             self._handle_request("DELETE")
@@ -641,6 +750,11 @@ def run_server(
 
     print(f"Inventory web server running:")
     print(f"  Local:   {scheme}://127.0.0.1:{bind_port}")
+    if bind_host in ("0.0.0.0", "::"):
+        print(
+            f"  Notice:  Bound to {bind_host} (LAN/mobile access enabled). "
+            "Set HOST=127.0.0.1 to restrict to localhost only."
+        )
     lan_ip = _detect_lan_ip()
     if lan_ip and bind_host in ("0.0.0.0", "::", lan_ip):
         print(f"  Network: {scheme}://{lan_ip}:{bind_port}")

@@ -1063,7 +1063,8 @@ class AppApiTest(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertEqual(headers.get("content-type"), expected_mime)
             self.assertEqual(headers.get("x-content-type-options"), "nosniff")
-            self.assertIn("immutable", headers.get("cache-control", ""))
+            self.assertEqual(headers.get("cache-control"), "private, max-age=3600")
+            self.assertEqual(headers.get("vary"), "Cookie")
             self.assertEqual(fetched, raw_bytes)
 
         # Reject SVG, HTML, corrupt base64, empty, and plain text -> 400

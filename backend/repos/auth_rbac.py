@@ -20,12 +20,14 @@ from backend.db_core import (
     RBAC_FEATURES,
     VALID_WAREHOUSE_ROLES,
     ensure_default_lookups,
+    immediate_transaction,
 )
 from backend.http_utils import AuthRequiredError, ForbiddenError
 
 SESSION_COOKIE_NAME = "app_session"
 WAREHOUSE_COOKIE_NAME = "app_warehouse"
 SESSION_TTL_DAYS = 30
+MAX_PASSWORD_LENGTH = 128
 
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9._-]{3,40}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -61,6 +63,8 @@ class RequestContext:
     role: str | None
     permissions: dict[str, bool]
     warehouses: list[dict[str, Any]]
+    is_loopback: bool = False
+    is_secure: bool = False
 
 
 def hash_password(password: str) -> str:
@@ -158,6 +162,13 @@ def _validate_username(username: Any, lang: str = "en") -> str:
 def _validate_password(password: Any, lang: str = "en") -> str:
     if not isinstance(password, str) or len(password) < 6:
         raise ValueError(i18n.t("errors.password_too_short", lang))
+    if len(password) > MAX_PASSWORD_LENGTH:
+        msg = (
+            f"Parola en fazla {MAX_PASSWORD_LENGTH} karakter olabilir."
+            if str(lang).lower().startswith("tr")
+            else f"Password must be at most {MAX_PASSWORD_LENGTH} characters."
+        )
+        raise ValueError(msg)
     return password
 
 
@@ -437,19 +448,27 @@ def _create_session(conn: sqlite3.Connection, user_id: int, active_warehouse_id:
     return raw_token
 
 
+def create_user_session(
+    conn: sqlite3.Connection, user_id: int, active_warehouse_id: int
+) -> str:
+    """Create and persist a new session token for an authenticated user."""
+    return _create_session(conn, int(user_id), int(active_warehouse_id or 0))
+
+
 def setup_local_mode(conn: sqlite3.Connection, lang: str = "en") -> dict[str, Any]:
     """Configure single-user local mode when no user accounts exist yet."""
-    users_count = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] or 0)
-    if users_count > 0:
-        raise ValueError(i18n.t("errors.users_already_exist", lang))
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    conn.execute(
-        """
-        INSERT INTO app_settings (key, value, updated_at) VALUES ('auth_mode', 'local', ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-        """,
-        (now_iso,),
-    )
+    with immediate_transaction(conn):
+        users_count = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] or 0)
+        if users_count > 0:
+            raise ValueError(i18n.t("errors.users_already_exist", lang))
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at) VALUES ('auth_mode', 'local', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (now_iso,),
+        )
     return get_auth_status_row(conn)
 
 
@@ -464,90 +483,94 @@ def register_user(
     allow_bypass_public: bool = False,
     warehouse_name: str = "",
     create_warehouse_for_user: bool = True,
+    allow_local_upgrade: bool = True,
 ) -> tuple[str | None, dict[str, Any], RequestContext]:
     """Register a user account, promote first user as platform admin, and optionally start a session."""
-    users_count = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] or 0)
-    is_first_user = users_count == 0
-    if not is_first_user and not allow_bypass_public:
-        status = get_auth_status_row(conn)
-        if not status["allow_public_registration"]:
-            raise ForbiddenError(i18n.t("errors.public_registration_disabled", lang))
-
     clean_username = _validate_username(username, lang=lang)
     _validate_password(password, lang=lang)
     clean_email = _validate_email(email, lang=lang)
     clean_display = str(display_name or "").strip()[:80] or clean_username
 
-    if conn.execute("SELECT 1 FROM users WHERE LOWER(username) = ?", (clean_username,)).fetchone():
-        raise ValueError(i18n.t("errors.username_taken", lang))
+    with immediate_transaction(conn):
+        status = get_auth_status_row(conn)
+        users_count = int(status["users_count"])
+        is_first_user = users_count == 0
+        if is_first_user and status["auth_mode"] == "local" and not allow_local_upgrade:
+            raise ForbiddenError(i18n.t("errors.forbidden", lang))
+        if not is_first_user and not allow_bypass_public:
+            if not status["allow_public_registration"]:
+                raise ForbiddenError(i18n.t("errors.public_registration_disabled", lang))
 
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    pw_hash = hash_password(password)
-    is_admin = 1 if is_first_user else 0
-    cur = conn.execute(
-        """
-        INSERT INTO users (username, display_name, email, password_hash, is_platform_admin, is_active, created_at)
-        VALUES (?, ?, ?, ?, ?, 1, ?)
-        """,
-        (clean_username, clean_display, clean_email, pw_hash, is_admin, now_iso),
-    )
-    user_id = int(cur.lastrowid)
+        if conn.execute("SELECT 1 FROM users WHERE LOWER(username) = ?", (clean_username,)).fetchone():
+            raise ValueError(i18n.t("errors.username_taken", lang))
 
-    conn.execute(
-        """
-        INSERT INTO app_settings (key, value, updated_at) VALUES ('auth_mode', 'auth', ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-        """,
-        (now_iso,),
-    )
-
-    active_wid = 0
-    if is_first_user:
-        conn.execute(
-            "UPDATE warehouses SET owner_user_id = ? WHERE id = ? AND owner_user_id IS NULL",
-            (user_id, DEFAULT_WAREHOUSE_ID),
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        pw_hash = hash_password(password)
+        is_admin = 1 if is_first_user else 0
+        cur = conn.execute(
+            """
+            INSERT INTO users (username, display_name, email, password_hash, is_platform_admin, is_active, created_at)
+            VALUES (?, ?, ?, ?, ?, 1, ?)
+            """,
+            (clean_username, clean_display, clean_email, pw_hash, is_admin, now_iso),
         )
-        clean_wh_name = str(warehouse_name or "").strip()[:80]
-        if clean_wh_name:
+        user_id = int(cur.lastrowid)
+
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at) VALUES ('auth_mode', 'auth', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (now_iso,),
+        )
+
+        active_wid = 0
+        if is_first_user:
             conn.execute(
-                "UPDATE warehouses SET name = ? WHERE id = ?",
-                (clean_wh_name, DEFAULT_WAREHOUSE_ID),
+                "UPDATE warehouses SET owner_user_id = ? WHERE id = ? AND owner_user_id IS NULL",
+                (user_id, DEFAULT_WAREHOUSE_ID),
             )
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO warehouse_members (warehouse_id, user_id, role, created_at)
-            VALUES (?, ?, 'owner', ?)
-            """,
-            (DEFAULT_WAREHOUSE_ID, user_id, now_iso),
-        )
-        active_wid = DEFAULT_WAREHOUSE_ID
-    elif create_warehouse_for_user:
-        clean_wh_name = str(warehouse_name or "").strip()[:80]
-        if not clean_wh_name:
-            clean_wh_name = i18n.t("warehouses.defaultPersonalName", lang, name=clean_display)
-        slug = _slugify_warehouse_name(conn, clean_wh_name)
-        wh_cur = conn.execute(
-            """
-            INSERT INTO warehouses (name, slug, description, owner_user_id, visibility_matrix_json, created_at)
-            VALUES (?, ?, '', ?, ?, ?)
-            """,
-            (clean_wh_name, slug, user_id, json.dumps(DEFAULT_VISIBILITY_MATRIX), now_iso),
-        )
-        active_wid = int(wh_cur.lastrowid)
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO warehouse_members (warehouse_id, user_id, role, created_at)
-            VALUES (?, ?, 'owner', ?)
-            """,
-            (active_wid, user_id, now_iso),
-        )
-        ensure_default_lookups(conn, warehouse_id=active_wid)
+            clean_wh_name = str(warehouse_name or "").strip()[:80]
+            if clean_wh_name:
+                conn.execute(
+                    "UPDATE warehouses SET name = ? WHERE id = ?",
+                    (clean_wh_name, DEFAULT_WAREHOUSE_ID),
+                )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO warehouse_members (warehouse_id, user_id, role, created_at)
+                VALUES (?, ?, 'owner', ?)
+                """,
+                (DEFAULT_WAREHOUSE_ID, user_id, now_iso),
+            )
+            active_wid = DEFAULT_WAREHOUSE_ID
+        elif create_warehouse_for_user:
+            clean_wh_name = str(warehouse_name or "").strip()[:80]
+            if not clean_wh_name:
+                clean_wh_name = i18n.t("warehouses.defaultPersonalName", lang, name=clean_display)
+            slug = _slugify_warehouse_name(conn, clean_wh_name)
+            wh_cur = conn.execute(
+                """
+                INSERT INTO warehouses (name, slug, description, owner_user_id, visibility_matrix_json, created_at)
+                VALUES (?, ?, '', ?, ?, ?)
+                """,
+                (clean_wh_name, slug, user_id, json.dumps(DEFAULT_VISIBILITY_MATRIX), now_iso),
+            )
+            active_wid = int(wh_cur.lastrowid)
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO warehouse_members (warehouse_id, user_id, role, created_at)
+                VALUES (?, ?, 'owner', ?)
+                """,
+                (active_wid, user_id, now_iso),
+            )
+            ensure_default_lookups(conn, warehouse_id=active_wid)
 
-    user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-    public_user = _public_user(user_row)
-    raw_token: str | None = None
-    if create_session:
-        raw_token = _create_session(conn, user_id, active_wid)
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        public_user = _public_user(user_row)
+        raw_token: str | None = None
+        if create_session:
+            raw_token = _create_session(conn, user_id, active_wid)
     ctx = resolve_request_context(conn, session_token=raw_token)
     return raw_token, public_user, ctx
 
@@ -560,7 +583,12 @@ def login_user(
 ) -> tuple[str, dict[str, Any], RequestContext]:
     """Authenticate credentials and issue a new session token."""
     clean_username = str(username or "").strip().lower()
-    if not clean_username or not isinstance(password, str) or not password:
+    if (
+        not clean_username
+        or not isinstance(password, str)
+        or not password
+        or len(password) > MAX_PASSWORD_LENGTH
+    ):
         raise AuthRequiredError(i18n.t("errors.invalid_credentials", lang))
 
     row = conn.execute(
@@ -605,12 +633,14 @@ def update_profile(
     )
     next_email = _validate_email(email, lang=lang) if email is not None else str(row["email"] or "")
     next_hash = str(row["password_hash"])
+    password_changed = False
 
     if new_password is not None and new_password != "":
         if not verify_password(str(current_password or ""), next_hash):
             raise ValueError(i18n.t("errors.current_password_incorrect", lang))
         _validate_password(new_password, lang=lang)
         next_hash = hash_password(new_password)
+        password_changed = True
 
     conn.execute(
         """
@@ -620,6 +650,8 @@ def update_profile(
         """,
         (next_display, next_email, next_hash, int(user_id)),
     )
+    if password_changed:
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(user_id),))
     updated = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
     return _public_user(updated)
 

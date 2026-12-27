@@ -242,7 +242,7 @@ def admin_update_user(
         (next_display, next_email, int(next_active), int(next_admin), next_hash, uid),
     )
 
-    if not next_active or (password_changed and acting_uid != uid):
+    if not next_active or password_changed:
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
 
     updated = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
@@ -440,6 +440,18 @@ def restore_sqlite_backup_bytes(
         src_conn.row_factory = sqlite3.Row
         try:
             try:
+                src_conn.execute("PRAGMA trusted_schema = OFF")
+                unsafe_row = src_conn.execute(
+                    """
+                    SELECT type, name FROM sqlite_master
+                    WHERE type IN ('trigger', 'view')
+                       OR UPPER(COALESCE(sql, '')) LIKE '%VIRTUAL TABLE%'
+                    LIMIT 1
+                    """
+                ).fetchone()
+                if unsafe_row is not None:
+                    raise ValueError(i18n.t("errors.backup_corrupt", lang))
+
                 integrity_rows = src_conn.execute("PRAGMA integrity_check").fetchall()
                 if (
                     len(integrity_rows) != 1
